@@ -5,7 +5,8 @@ import io
 import base64
 from datetime import datetime, timezone
 from functools import wraps
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
+from sqlalchemy import text
 import requests
 import anthropic
 from openai import OpenAI
@@ -28,17 +29,28 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 db.init_app(app)
 
-# Import models
-from models import Company, SeatWhitelist, ConversationHistory, UserState, Farmer, AuditSubmission
+# Import models & UI/branding helpers
+from models import (
+    Company,
+    SeatWhitelist,
+    ConversationHistory,
+    UserState,
+    Farmer,
+    AuditSubmission,
+    CorporateEscalation,
+    HRDirective,
+)
+from branding_engine import CARD_DIR, render_worker_dashboard_card, render_hr_telemetry_card
+from whatsapp_ui import extract_incoming_text, send_whatsapp_image, send_whatsapp_buttons, send_whatsapp_list
 
 with app.app_context():
     db.create_all()
-try:
-    with db.engine.begin() as conn:
-        conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)"))
-        conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS brand_color VARCHAR(20) DEFAULT '#C8963E'"))
-except Exception:
-    pass
+    try:
+        with db.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)"))
+            conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS brand_color VARCHAR(20) DEFAULT '#C8963E'"))
+    except Exception:
+        pass
 
 # Meta & WhatsApp Configuration
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "vault9_secure_verify_token")
@@ -239,7 +251,6 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
             department = parts[2] if len(parts) >= 3 else ""
             role_title = parts[3] if len(parts) >= 4 else department
 
-            # If the employee has already claimed their seat, update their active UserState profile directly
             active_user = UserState.query.filter_by(
                 company_id=company.id,
                 phone_number=phone,
@@ -470,7 +481,6 @@ def evaluate_stage_gates(state: UserState, message_text: str) -> None:
 
     stage = (state.current_stage or "AWAKENING").upper()
 
-    # Gate 1 -> Gate 2: AWAKENING -> REGENERATION
     if stage == "AWAKENING":
         if (state.scan_step or 1) < 3:
             state.scan_step = (state.scan_step or 1) + 1
@@ -479,7 +489,6 @@ def evaluate_stage_gates(state: UserState, message_text: str) -> None:
             state.scan_completed = True
             state.current_stage = "REGENERATION"
 
-    # Gate 2 -> Gate 3: REGENERATION -> MASTERY
     elif stage == "REGENERATION":
         meets_mastery_gate = (
             bool(state.scan_completed)
@@ -490,7 +499,6 @@ def evaluate_stage_gates(state: UserState, message_text: str) -> None:
         if meets_mastery_gate:
             state.current_stage = "MASTERY"
 
-    # Gate 3 -> Gate 2: MASTERY -> REGENERATION (demotion on sustained drop)
     elif stage == "MASTERY":
         if (
             float(state.momentum_score or 0.0) < 45.0
@@ -532,9 +540,7 @@ def privacy_policy():
       color: #1f2937;
       background-color: #f9fafb;
     }
-    h1, h2 {
-      color: #111827;
-    }
+    h1, h2 { color: #111827; }
     .card {
       background: #ffffff;
       border: 1px solid #e5e7eb;
@@ -547,28 +553,22 @@ def privacy_policy():
   <div class="card">
     <h1>Privacy Policy for Vault 9 (Bridge Muunganisha)</h1>
     <p><strong>Last Updated:</strong> November 23, 2026</p>
-
     <p>Vault 9 ("we," "our," or "us") provides an automated cognitive coaching and strategic execution service via WhatsApp. This Privacy Policy explains what information we collect, how we use it, and how you can request deletion of your data.</p>
-
     <h2>1. Information We Collect</h2>
     <ul>
       <li><strong>WhatsApp Contact &amp; Message Content:</strong> When you message Vault 9 on WhatsApp, we receive your phone number, message text, audio voice notes, video notes, and images submitted for coaching or operational review.</li>
       <li><strong>Coaching &amp; Session State:</strong> We store recent conversation history and coaching state/telemetry used to maintain context and tailor responses.</li>
     </ul>
-
     <h2>2. How We Use Information</h2>
     <ul>
       <li>To transcribe voice and video messages, analyze submitted images, generate coaching responses, and deliver text and voice replies.</li>
       <li>To operate, maintain, troubleshoot, and secure the Vault 9 service.</li>
       <li>We do not sell user data or use platform data for unauthorized profiling or data brokers.</li>
     </ul>
-
     <h2>3. Third-Party Service Providers</h2>
     <p>Messages and media inputs may be transmitted to hosting and AI processing providers strictly as necessary to generate your requested coaching response and deliver WhatsApp messages.</p>
-
     <h2>4. Data Retention &amp; Deletion Instructions</h2>
     <p>We retain conversation and session records as needed to provide the service. To request deletion of your data, email <a href="mailto:smertverse@gmail.com">smertverse@gmail.com</a> with the subject line <strong>"Vault 9 Data Deletion Request"</strong> and include the WhatsApp phone number you used with Vault 9. We will process verified deletion requests promptly.</p>
-
     <h2>5. Contact</h2>
     <p>For privacy questions or data deletion requests, contact <a href="mailto:smertverse@gmail.com">smertverse@gmail.com</a>.</p>
   </div>
@@ -595,9 +595,7 @@ def terms_of_service():
       color: #1f2937;
       background-color: #f9fafb;
     }
-    h1, h2 {
-      color: #111827;
-    }
+    h1, h2 { color: #111827; }
     .card {
       background: #ffffff;
       border: 1px solid #e5e7eb;
@@ -610,21 +608,15 @@ def terms_of_service():
   <div class="card">
     <h1>Terms of Service for Vault 9 (Bridge Muunganisha)</h1>
     <p><strong>Last Updated:</strong> November 23, 2026</p>
-
     <p>By interacting with Vault 9 ("we," "our," or "us") via WhatsApp or related services, you agree to these Terms of Service.</p>
-
     <h2>1. Nature of the Service</h2>
     <p>Vault 9 provides automated cognitive coaching, strategic questioning, and execution accountability through text, voice, video, and image messages. Responses are generated with AI systems and are intended for personal and strategic development only, not as legal, financial, medical, or clinical advice.</p>
-
     <h2>2. Acceptable Use</h2>
     <p>You agree to use Vault 9 lawfully and responsibly. Do not send unlawful, abusive, harmful, or disruptive traffic, or attempt to interfere with service operations.</p>
-
     <h2>3. Availability &amp; Updates</h2>
     <p>We may update, modify, suspend, or discontinue features or integrations at any time without prior notice, and we do not guarantee uninterrupted or error-free operation.</p>
-
     <h2>4. Limitation of Liability</h2>
     <p>To the fullest extent permitted by law, Vault 9 is provided "as is" without warranties of any kind, and we are not liable for decisions made or actions taken based on generated responses or service interruptions.</p>
-
     <h2>5. Contact</h2>
     <p>Questions about these terms can be sent to <a href="mailto:smertverse@gmail.com">smertverse@gmail.com</a>.</p>
   </div>
@@ -651,9 +643,7 @@ def data_deletion():
       color: #1f2937;
       background-color: #f9fafb;
     }
-    h1, h2 {
-      color: #111827;
-    }
+    h1, h2 { color: #111827; }
     .card {
       background: #ffffff;
       border: 1px solid #e5e7eb;
@@ -666,19 +656,15 @@ def data_deletion():
   <div class="card">
     <h1>User Data Deletion Instructions - Vault 9 (Bridge Muunganisha)</h1>
     <p><strong>Last Updated:</strong> November 23, 2026</p>
-
     <p>Users of Vault 9 may request deletion of their stored WhatsApp conversation history and coaching state/telemetry data at any time.</p>
-
     <h2>How to Request Data Deletion</h2>
     <ol>
       <li>Send an email to <a href="mailto:smertverse@gmail.com">smertverse@gmail.com</a>.</li>
       <li>Use the subject line: <strong>Vault 9 Data Deletion Request</strong>.</li>
       <li>Include the <strong>WhatsApp phone number</strong> (with country code) used to interact with Vault 9 so we can locate and delete matching records.</li>
     </ol>
-
     <h2>What Data Is Deleted</h2>
     <p>Upon verifying your request, we delete associated stored message history and coaching session state tied to that WhatsApp phone number, except where retention is required by law or security logs.</p>
-
     <h2>Support Contact</h2>
     <p>For assistance with data deletion requests, contact <a href="mailto:smertverse@gmail.com">smertverse@gmail.com</a>.</p>
   </div>
@@ -711,6 +697,8 @@ def create_company():
         license_tier=data.get("license_tier", "corporate_pilot"),
         max_seats=int(data.get("max_seats", 50)),
         expires_at=expires_at,
+        logo_url=(data.get("logo_url") or "").strip() or None,
+        brand_color=(data.get("brand_color") or "#C8963E").strip(),
     )
     db.session.add(company)
     db.session.commit()
@@ -719,6 +707,8 @@ def create_company():
         "name": company.name,
         "invite_code": company.invite_code,
         "max_seats": company.max_seats,
+        "logo_url": company.logo_url,
+        "brand_color": company.brand_color,
     }), 201
 
 
@@ -844,6 +834,8 @@ def webhook():
 
                         if msg_type == "text":
                             message_text = message.get("text", {}).get("body")
+                        elif msg_type == "interactive":
+                            message_text = extract_incoming_text(message)
                         elif msg_type == "audio":
                             audio_id = message.get("audio", {}).get("id")
                             message_text = transcribe_whatsapp_media(audio_id, default_filename="voice_note.ogg")
@@ -865,6 +857,15 @@ def webhook():
                             )
 
                         if sender_phone and message_text:
+                            _norm_p = normalize_phone(sender_phone)
+                            _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).order_by(SeatWhitelist.id.desc()).first()
+                            _us = UserState.query.filter_by(phone_number=_norm_p).first()
+                            _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
+                            _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
+
+                            if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
+                                return jsonify({"status": "EVENT_RECEIVED"}), 200
+
                             process_incoming_message(
                                 sender_phone,
                                 message_text,
@@ -872,15 +873,7 @@ def webhook():
                                 image_data_url=image_data_url,
                             )
 
-        if message_text:
-            _norm_p = normalize_phone(sender_phone)
-            _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).first()
-            _co = Company.query.get(_wl.company_id) if (_wl and _wl.company_id) else Company.query.filter_by(invite_code="TK-TEST").first()
-            _us = UserState.query.filter_by(phone_number=_norm_p).first() if "UserState" in globals() else None
-            if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
-            return jsonify({"status": "EVENT_RECEIVED"}), 200
-
-    return jsonify({"status": "EVENT_RECEIVED"}), 200
+        return jsonify({"status": "EVENT_RECEIVED"}), 200
     except Exception as e:
         print(f"Webhook Error: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
@@ -1300,15 +1293,6 @@ def send_whatsapp_multimodal_response(recipient_phone, text_message, preference=
         send_whatsapp_message(recipient_phone, text_message)
 
 
-
-from flask import send_from_directory
-from sqlalchemy import text
-from branding_engine import CARD_DIR, render_worker_dashboard_card, render_hr_telemetry_card
-from whatsapp_ui import extract_incoming_text, send_whatsapp_image, send_whatsapp_buttons, send_whatsapp_list
-from models import Company, SeatWhitelist, CorporateEscalation, HRDirective
-
-
-
 def _base_public_url() -> str:
     explicit = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "https://vault9.org").strip()
     return explicit.rstrip("/")
@@ -1337,9 +1321,9 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         esc = CorporateEscalation(
             company_id=company.id,
             reporter_phone=norm_phone,
-            reporter_name=(getattr(whitelist_entry, "full_name", None) or getattr(user, "name", None) or "Employee"),
-            department=(getattr(whitelist_entry, "department", None) or "General"),
-            role_title=(getattr(whitelist_entry, "role_title", None) or "Team Member"),
+            reporter_name=(getattr(whitelist_entry, "full_name", None) or getattr(user, "full_name", None) or "Employee"),
+            department=(getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General"),
+            role_title=(getattr(whitelist_entry, "role_title", None) or getattr(user, "role_title", None) or "Team Member"),
             summary=issue_text,
             status="OPEN",
         )
@@ -1353,7 +1337,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         if admin_phone and admin_phone != norm_phone:
             send_whatsapp_message(
                 admin_phone,
-                f"[{company.name} ? Blocker #{esc.id}]\n"
+                f"[{company.name} — Blocker #{esc.id}]\n"
                 f"From: {esc.reporter_name} ({esc.department} / {esc.role_title})\n"
                 f"Issue: {esc.summary}"
             )
@@ -1364,10 +1348,14 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         if user and company:
             card_file = render_worker_dashboard_card(company, user, whitelist_entry)
             card_url = f"{_base_public_url()}/cards/{card_file}"
+            emp_name = getattr(whitelist_entry, "full_name", None) or getattr(user, "full_name", None) or "Employee"
+            dept = getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General"
+            role = getattr(whitelist_entry, "role_title", None) or getattr(user, "role_title", None) or "Team Member"
+            kpi = getattr(user, "primary_kpi", None) or "Pending"
             caption = (
-                f"{company.name} ? {getattr(whitelist_entry, 'full_name', None) or getattr(user, 'name', 'Employee')}\n"
-                f"Role: {getattr(whitelist_entry, 'department', 'General')} / {getattr(whitelist_entry, 'role_title', 'Team Member')}\n"
-                f"Stage: {getattr(user, 'current_stage', 'Awakening')} | KPI: {getattr(user, 'active_kpi', None) or 'Pending'}"
+                f"{company.name} — {emp_name}\n"
+                f"Role: {dept} / {role}\n"
+                f"Stage: {getattr(user, 'current_stage', 'AWAKENING')} | KPI: {kpi}"
             )
             if not send_whatsapp_image(sender_phone, card_url, caption):
                 send_whatsapp_message(sender_phone, caption)
@@ -1402,17 +1390,17 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
     if upper_text == "HR_TELEMETRY_CARD":
         target_co = company or Company.query.filter_by(invite_code="TK-TEST").first()
         if target_co:
-            active_users = UserState.query.filter_by(company_id=target_co.id).all()
+            active_users = UserState.query.filter_by(company_id=target_co.id, is_licensed=True).all()
             open_esc = CorporateEscalation.query.filter_by(company_id=target_co.id, status="OPEN").count()
             avg_mom = sum(float(getattr(u, "momentum_score", 50.0) or 50.0) for u in active_users) / len(active_users) if active_users else 0.0
             avg_conf = sum(float(getattr(u, "confidence_index", 50.0) or 50.0) for u in active_users) / len(active_users) if active_users else 0.0
             stages = {"Awakening": 0, "Regeneration": 0, "Mastery": 0}
             for u in active_users:
-                st = (getattr(u, "current_stage", "Awakening") or "Awakening").capitalize()
+                st = (getattr(u, "current_stage", "AWAKENING") or "AWAKENING").capitalize()
                 stages[st] = stages.get(st, 0) + 1
             card_file = render_hr_telemetry_card(target_co, len(active_users), getattr(target_co, "max_seats", 10) or 10, avg_mom, avg_conf, stages, open_esc)
             card_url = f"{_base_public_url()}/cards/{card_file}"
-            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) ? Executive Telemetry"):
+            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) — Executive Telemetry"):
                 send_whatsapp_message(sender_phone, f"{target_co.name} Active Seats: {len(active_users)}/{getattr(target_co, 'max_seats', 10) or 10} | Open Blockers: {open_esc}")
         return True
 
@@ -1423,7 +1411,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             if not items:
                 send_whatsapp_message(sender_phone, f"No open worker blockers for {target_co.name}.")
             else:
-                lines = [f"Open Blockers ? {target_co.name}:"]
+                lines = [f"Open Blockers — {target_co.name}:"]
                 for it in items:
                     lines.append(f"#{it.id} [{it.department}] {it.reporter_name}: {it.summary}")
                 send_whatsapp_message(sender_phone, "\n".join(lines))
@@ -1459,7 +1447,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             if target_phone:
                 send_whatsapp_message(
                     target_phone,
-                    f"HR DIRECTIVE ? {target_co.name} ({dept_u}):\n{msg_body}"
+                    f"HR DIRECTIVE — {target_co.name} ({dept_u}):\n{msg_body}"
                 )
                 sent_count += 1
         send_whatsapp_message(sender_phone, f"Directive #{directive.id} logged and delivered to {sent_count} whitelisted seat(s).")
@@ -1467,10 +1455,11 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
 
     return False
 
+
 @app.route("/admin/companies/logo", methods=["POST"])
 def admin_set_company_logo():
     admin_key = (request.headers.get("X-Admin-Key") or "").strip()
-    expected_key = (os.getenv("VAULT9_ADMIN_KEY") or "vault9_master_admin_2026").strip()
+    expected_key = (os.getenv("VAULT9_ADMIN_KEY") or ADMIN_API_KEY or "vault9_master_admin_2026").strip()
     if admin_key != expected_key:
         return {"error": "Unauthorized"}, 401
     data = request.get_json(silent=True) or {}
@@ -1483,12 +1472,19 @@ def admin_set_company_logo():
     if "brand_color" in data and data.get("brand_color"):
         company.brand_color = str(data.get("brand_color")).strip()
     db.session.commit()
-    return {"status": "ok", "invite_code": company.invite_code, "logo_url": company.logo_url, "brand_color": company.brand_color}
+    return {
+        "status": "ok",
+        "invite_code": company.invite_code,
+        "logo_url": company.logo_url,
+        "brand_color": company.brand_color,
+    }
+
 
 @app.route("/cards/<filename>")
 def serve_dashboard_card(filename):
     safe_name = os.path.basename(filename)
     return send_from_directory(CARD_DIR, safe_name, mimetype="image/png")
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
