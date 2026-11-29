@@ -123,6 +123,7 @@ def get_or_create_user_state(phone_number: str) -> UserState:
             state.scan_step = 1
             state.scan_completed = False
             db.session.commit()
+            state._just_claimed_whitelist = True
         return state
 
     if whitelist and whitelist.company and whitelist.company.has_open_seat():
@@ -142,19 +143,22 @@ def get_or_create_user_state(phone_number: str) -> UserState:
             momentum_score=50.0,
             confidence_index=50.0,
         )
-    else:
-        state = UserState(
-            phone_number=clean_phone,
-            is_licensed=True,
-            account_type="solo",
-            onboarding_step="ACTIVE",
-            current_stage="AWAKENING",
-            scan_step=1,
-            scan_completed=False,
-            momentum_score=50.0,
-            confidence_index=50.0,
-        )
+        db.session.add(state)
+        db.session.commit()
+        state._just_claimed_whitelist = True
+        return state
 
+    state = UserState(
+        phone_number=clean_phone,
+        is_licensed=True,
+        account_type="solo",
+        onboarding_step="ACTIVE",
+        current_stage="AWAKENING",
+        scan_step=1,
+        scan_completed=False,
+        momentum_score=50.0,
+        confidence_index=50.0,
+    )
     db.session.add(state)
     db.session.commit()
     return state
@@ -973,6 +977,26 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
                 return
 
         user_state = get_or_create_user_state(clean_phone)
+
+        # Gate 0.5: Corporate welcome banner on first contact from a pre-whitelisted seat
+        if getattr(user_state, "_just_claimed_whitelist", False):
+            if user_state.onboarding_step == "AWAIT_PRIMARY_KPI":
+                reply_text = (
+                    f"Welcome to {user_state.company.name} ({user_state.company.invite_code}), "
+                    f"{user_state.full_name} ({user_state.department} / {user_state.role_title}). "
+                    f"Your corporate seat is active. What is your single highest-leverage KPI or bottleneck over the next 30 days?"
+                )
+            else:
+                reply_text = (
+                    f"Welcome to {user_state.company.name} ({user_state.company.invite_code}). "
+                    f"Your seat is reserved—send your Full Name, Department, and Role in one line "
+                    f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager), or reply CANCEL to exit."
+                )
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role='user', message=message_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role='assistant', message=reply_text))
+            db.session.commit()
+            send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
+            return
 
         # Gate 0A: Corporate seat activation code ('JOIN <CODE>') or seat release/profile reset
         join_reply = handle_join_code(user_state, message_text)
