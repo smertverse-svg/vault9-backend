@@ -75,6 +75,11 @@ STAGE_DIRECTIVES = {
     ),
 }
 
+CANCEL_PATTERN = re.compile(
+    r"^\s*(cancel|stop|exit|leave|quit|never\s*mind|don'?t\s+want\s+to\s+join|sorry\s+don'?t\s+want\s+to\s+join)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+
 
 def require_admin(fn):
     @wraps(fn)
@@ -136,8 +141,39 @@ def get_or_create_user_state(phone_number: str) -> UserState:
     return state
 
 
+def release_corporate_seat(state: UserState) -> str:
+    company_name = state.company.name if state.company else "corporate workspace"
+    state.company_id = None
+    state.is_licensed = True
+    state.account_type = "solo"
+    state.full_name = None
+    state.department = None
+    state.role_title = None
+    state.primary_kpi = None
+    state.onboarding_step = "ACTIVE"
+    state.current_stage = "AWAKENING"
+    state.scan_step = 1
+    state.scan_completed = False
+    db.session.commit()
+    return f"Corporate seat for {company_name} released. You are back in standard Vault 9 mode."
+
+
 def handle_join_code(state: UserState, text: str) -> str | None:
-    match = re.match(r"^\s*JOIN\s+([A-Z0-9_-]{3,40})\s*$", text.strip(), re.IGNORECASE)
+    clean = text.strip()
+
+    if state.account_type == "corporate" and CANCEL_PATTERN.match(clean):
+        return release_corporate_seat(state)
+
+    if state.account_type == "corporate" and re.match(r"^\s*(update|reset)\s+profile\s*$", clean, re.IGNORECASE):
+        state.onboarding_step = "AWAIT_ROLE_DEPT"
+        db.session.commit()
+        return (
+            f"Resetting your {state.company.name} profile. "
+            f"Send your Full Name, Department, and Role in one line "
+            f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager), or reply CANCEL to exit."
+        )
+
+    match = re.match(r"^\s*JOIN\s+([A-Z0-9_-]{3,40})\s*$", clean, re.IGNORECASE)
     if not match:
         return None
 
@@ -147,7 +183,18 @@ def handle_join_code(state: UserState, text: str) -> str | None:
         return f"Invite code '{code}' is invalid. Verify the code with your administrator."
 
     if state.company_id == company.id and state.is_licensed:
-        return f"Already active under {company.name} ({code}). State your current bottleneck or KPI."
+        if state.onboarding_step != "ACTIVE":
+            state.onboarding_step = "AWAIT_ROLE_DEPT"
+            db.session.commit()
+            return (
+                f"Restarting onboarding for {company.name} ({code}). "
+                f"Send your Full Name, Department, and Role (e.g., Chanda Mwila - Commercial - Sales Lead), "
+                f"or reply CANCEL to exit."
+            )
+        return (
+            f"Already active under {company.name} ({code}) as {state.full_name or 'Team Member'}. "
+            f"State your bottleneck/KPI, send UPDATE PROFILE to edit details, or LEAVE to exit."
+        )
 
     if not company.has_open_seat():
         return f"No open seats available or license expired for {company.name} ({code})."
@@ -164,7 +211,7 @@ def handle_join_code(state: UserState, text: str) -> str | None:
     return (
         f"Seat claimed for {company.name} ({company.invite_code}). "
         f"Send your Full Name, Department, and Role in one message "
-        f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager)."
+        f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager), or reply CANCEL to exit."
     )
 
 
@@ -173,11 +220,19 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
         return None
 
     clean = text.strip()
+    if CANCEL_PATTERN.match(clean):
+        return release_corporate_seat(state)
+
     if state.onboarding_step == "AWAIT_ROLE_DEPT":
         parts = [p.strip() for p in re.split(r"\s*[-–—|/,]\s*", clean) if p.strip()]
-        state.full_name = parts[0] if len(parts) >= 1 else clean
-        state.department = parts[1] if len(parts) >= 2 else "General"
-        state.role_title = parts[2] if len(parts) >= 3 else clean
+        if len(parts) < 2 or len(clean) > 140:
+            return (
+                "Invalid format. Send your Full Name, Department, and Role separated by hyphens "
+                "(e.g., David Kaimba - Engineering - Technical Lead), or reply CANCEL to exit."
+            )
+        state.full_name = parts[0]
+        state.department = parts[1]
+        state.role_title = parts[2] if len(parts) >= 3 else parts[1]
         state.onboarding_step = "AWAIT_PRIMARY_KPI"
         db.session.commit()
         return (
@@ -186,6 +241,8 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
         )
 
     if state.onboarding_step == "AWAIT_PRIMARY_KPI":
+        if len(clean) < 6:
+            return "Too brief. State a concrete 30-day KPI or operational bottleneck (or reply CANCEL to exit)."
         state.primary_kpi = clean
         state.onboarding_step = "ACTIVE"
         state.current_stage = "AWAKENING"
@@ -204,7 +261,7 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
 def evaluate_stage_gates(state: UserState, message_text: str) -> None:
     """
     Enforces deterministic stage gates across:
-      1. AWAKENING (Scan) -> 2. REGENERATION (Build) -> 3. MASTERY (Release)
+1. AWAKENING (Scan) -> 2. REGENERATION (Build) -> 3. MASTERY (Release)
     """
     state.checkins_count = (state.checkins_count or 0) + 1
     clean_text = (message_text or "").strip()
@@ -664,7 +721,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text"):
     try:
         user_state = get_or_create_user_state(clean_phone)
 
-        # Gate 0A: Corporate seat activation code ('JOIN <CODE>')
+        # Gate 0A: Corporate seat activation code ('JOIN <CODE>') or seat release/profile reset
         join_reply = handle_join_code(user_state, message_text)
         if join_reply:
             reply_text = join_reply
@@ -835,8 +892,8 @@ def send_whatsapp_message(recipient_phone, text_message):
 def send_whatsapp_multimodal_response(recipient_phone, text_message, preference="text"):
     """
     Handles universal accessibility routing:
-      - 'text': Standard WhatsApp text message.
-      - 'voice': Converts text response to a true Opus/Ogg voice note via OpenAI TTS.
+- 'text': Standard WhatsApp text message.
+- 'voice': Converts text response to a true Opus/Ogg voice note via OpenAI TTS.
     """
     if preference == "voice" and openai_client:
         try:
