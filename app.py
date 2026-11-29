@@ -1468,6 +1468,8 @@ def admin_set_company_logo():
     if not company:
         return {"error": f"Company code '{code}' not found"}, 404
     if "logo_url" in data:
+        if "name" in data and str(data.get("name") or "").strip():
+            company.name = str(data.get("name")).strip()
         company.logo_url = (data.get("logo_url") or "").strip() or None
     if "brand_color" in data and data.get("brand_color"):
         company.brand_color = str(data.get("brand_color")).strip()

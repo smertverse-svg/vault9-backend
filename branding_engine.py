@@ -188,8 +188,24 @@ def render_hr_telemetry_card(company, active_count: int, max_seats: int, avg_mom
     logo = _fetch_logo(getattr(company, "logo_url", None))
     text_x = 80
     if logo:
-        img.paste(logo, (76, 62), logo)
-        text_x = 240
+        badge_x1, badge_y1, badge_x2, badge_y2 = 64, 52, 248, 236
+        _paste_shadow(img, [badge_x1, badge_y1, badge_x2, badge_y2], radius=20, offset=(0, 8), blur_radius=10, alpha=110)
+        draw.rounded_rectangle(
+            [badge_x1, badge_y1, badge_x2, badge_y2],
+            radius=20,
+            fill=(255, 255, 255),
+            outline=accent,
+            width=2,
+        )
+        badge_logo = logo.copy().convert("RGBA")
+        bbox = badge_logo.getbbox()
+        if bbox:
+            badge_logo = badge_logo.crop(bbox)
+        badge_logo.thumbnail((badge_x2 - badge_x1 - 16, badge_y2 - badge_y1 - 16))
+        px = badge_x1 + ((badge_x2 - badge_x1) - badge_logo.width) // 2
+        py = badge_y1 + ((badge_y2 - badge_y1) - badge_logo.height) // 2
+        img.paste(badge_logo, (px, py), badge_logo)
+        text_x = badge_x2 + 26
 
     f_company = _load_font(34, bold=True)
     f_sub = _load_font(22, bold=False)
