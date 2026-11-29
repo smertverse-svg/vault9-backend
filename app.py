@@ -99,14 +99,32 @@ def normalize_phone(phone: str) -> str:
 def get_or_create_user_state(phone_number: str) -> UserState:
     clean_phone = normalize_phone(phone_number)
     state = UserState.query.filter_by(phone_number=clean_phone).first()
-    if state:
-        return state
 
     whitelist = (
         SeatWhitelist.query.filter_by(phone_number=clean_phone, claimed=False)
         .order_by(SeatWhitelist.id.desc())
         .first()
     )
+
+    if state:
+        if state.company_id is None and whitelist and whitelist.company and whitelist.company.has_open_seat():
+            whitelist.claimed = True
+            state.company_id = whitelist.company.id
+            state.is_licensed = True
+            state.account_type = "corporate"
+            if whitelist.full_name:
+                state.full_name = whitelist.full_name
+            if whitelist.department:
+                state.department = whitelist.department
+            if whitelist.role_title:
+                state.role_title = whitelist.role_title
+            state.onboarding_step = "AWAIT_PRIMARY_KPI" if state.full_name else "AWAIT_ROLE_DEPT"
+            state.current_stage = "AWAKENING"
+            state.scan_step = 1
+            state.scan_completed = False
+            db.session.commit()
+        return state
+
     if whitelist and whitelist.company and whitelist.company.has_open_seat():
         whitelist.claimed = True
         state = UserState(
@@ -538,21 +556,37 @@ def add_company_whitelist(invite_code):
 
     data = request.get_json(force=True) or {}
     added = 0
+    updated = 0
     for item in data.get("employees", []):
         phone = normalize_phone(item.get("phone_number", ""))
         if not phone:
             continue
-        db.session.add(SeatWhitelist(
+        existing = SeatWhitelist.query.filter_by(
             company_id=company.id,
             phone_number=phone,
-            full_name=item.get("full_name", ""),
-            department=item.get("department", ""),
-            role_title=item.get("role_title", ""),
-        ))
-        added += 1
+            claimed=False,
+        ).first()
+        if existing:
+            existing.full_name = item.get("full_name", existing.full_name)
+            existing.department = item.get("department", existing.department)
+            existing.role_title = item.get("role_title", existing.role_title)
+            updated += 1
+        else:
+            db.session.add(SeatWhitelist(
+                company_id=company.id,
+                phone_number=phone,
+                full_name=item.get("full_name", ""),
+                department=item.get("department", ""),
+                role_title=item.get("role_title", ""),
+            ))
+            added += 1
 
     db.session.commit()
-    return jsonify({"company": company.name, "whitelisted_added": added}), 201
+    return jsonify({
+        "company": company.name,
+        "whitelisted_added": added,
+        "whitelisted_updated": updated,
+    }), 201
 
 
 @app.get("/admin/companies/<invite_code>/telemetry")
@@ -1026,9 +1060,9 @@ def send_whatsapp_voice_note(recipient_phone, text_message):
 def send_whatsapp_multimodal_response(recipient_phone, text_message, preference="text"):
     """
     Handles universal accessibility routing:
-    - 'text': Standard WhatsApp text message.
-    - 'voice': Opus/Ogg voice note (falls back to text if TTS fails).
-    - 'both': Sends both the written text message and the Opus/Ogg voice note.
+- 'text': Standard WhatsApp text message.
+- 'voice': Opus/Ogg voice note (falls back to text if TTS fails).
+- 'both': Sends both the written text message and the Opus/Ogg voice note.
     """
     if preference == "both":
         send_whatsapp_message(recipient_phone, text_message)
