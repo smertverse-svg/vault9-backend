@@ -873,11 +873,11 @@ def webhook():
                             )
 
         if message_text:
-        _norm_p = normalize_phone(sender_phone)
-        _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).first()
-        _co = Company.query.get(_wl.company_id) if (_wl and _wl.company_id) else Company.query.filter_by(invite_code="TK-TEST").first()
-        _us = UserState.query.filter_by(phone_number=_norm_p).first() if "UserState" in globals() else None
-        if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
+            _norm_p = normalize_phone(sender_phone)
+            _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).first()
+            _co = Company.query.get(_wl.company_id) if (_wl and _wl.company_id) else Company.query.filter_by(invite_code="TK-TEST").first()
+            _us = UserState.query.filter_by(phone_number=_norm_p).first() if "UserState" in globals() else None
+            if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
             return jsonify({"status": "EVENT_RECEIVED"}), 200
 
     return jsonify({"status": "EVENT_RECEIVED"}), 200
