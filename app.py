@@ -1480,6 +1480,13 @@ def admin_set_company_logo():
     }
 
 
+
+@app.route("/assets/<filename>")
+def serve_brand_asset(filename):
+    safe_name = os.path.basename(filename)
+    asset_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    return send_from_directory(asset_dir, safe_name, mimetype="image/png")
+
 @app.route("/cards/<filename>")
 def serve_dashboard_card(filename):
     safe_name = os.path.basename(filename)
