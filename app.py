@@ -846,6 +846,14 @@ def webhook():
                             message_text = message.get("text", {}).get("body")
                         elif msg_type == "audio":
                             audio_id = message.get("audio", {}).get("id")
+    if message_text:
+        _norm_p = normalize_phone(sender_phone)
+        _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).first()
+        _co = Company.query.get(_wl.company_id) if (_wl and _wl.company_id) else Company.query.filter_by(invite_code="TK-TEST").first()
+        _us = UserState.query.filter_by(phone_number=_norm_p).first() if "UserState" in globals() else None
+        if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
+            return jsonify({"status": "EVENT_RECEIVED"}), 200
+
                             message_text = transcribe_whatsapp_media(audio_id, default_filename="voice_note.ogg")
                         elif msg_type == "video":
                             video_obj = message.get("video", {})
@@ -1298,6 +1306,184 @@ from sqlalchemy import text
 from branding_engine import CARD_DIR, render_worker_dashboard_card, render_hr_telemetry_card
 from whatsapp_ui import extract_incoming_text, send_whatsapp_image, send_whatsapp_buttons, send_whatsapp_list
 from models import Company, SeatWhitelist, CorporateEscalation, HRDirective
+
+
+
+def _base_public_url() -> str:
+    explicit = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "https://vault9.org").strip()
+    return explicit.rstrip("/")
+
+
+def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=None, company=None, whitelist_entry=None) -> bool:
+    norm_phone = normalize_phone(sender_phone)
+    text_clean = (incoming_text or "").strip()
+    upper_text = text_clean.upper()
+
+    # 1. Worker Escalation Command: ESCALATE <issue> or button action
+    if upper_text == "BTN_ESCALATE" or upper_text.startswith("ESCALATE "):
+        if not company:
+            send_whatsapp_message(sender_phone, "No active corporate seat linked to your number yet.")
+            return True
+        if upper_text == "BTN_ESCALATE":
+            send_whatsapp_message(
+                sender_phone,
+                f"Send your blocker in this format to alert HR at {company.name}:\nESCALATE <describe the operational issue or bottleneck>"
+            )
+            return True
+        issue_text = text_clean[9:].strip()
+        if not issue_text:
+            send_whatsapp_message(sender_phone, "Please include details after ESCALATE, e.g.: ESCALATE Factory stock delay in Lusaka key accounts")
+            return True
+        esc = CorporateEscalation(
+            company_id=company.id,
+            reporter_phone=norm_phone,
+            reporter_name=(getattr(whitelist_entry, "full_name", None) or getattr(user, "name", None) or "Employee"),
+            department=(getattr(whitelist_entry, "department", None) or "General"),
+            role_title=(getattr(whitelist_entry, "role_title", None) or "Team Member"),
+            summary=issue_text,
+            status="OPEN",
+        )
+        db.session.add(esc)
+        db.session.commit()
+        send_whatsapp_message(
+            sender_phone,
+            f"Escalation #{esc.id} logged for {company.name} ({esc.department}). HR has been notified without sharing your private coaching chat."
+        )
+        admin_phone = normalize_phone(os.getenv("HR_ALERT_PHONE") or os.getenv("ADMIN_WHATSAPP_PHONE") or "")
+        if admin_phone and admin_phone != norm_phone:
+            send_whatsapp_message(
+                admin_phone,
+                f"[{company.name} ? Blocker #{esc.id}]\n"
+                f"From: {esc.reporter_name} ({esc.department} / {esc.role_title})\n"
+                f"Issue: {esc.summary}"
+            )
+        return True
+
+    # 2. Worker Branded Dashboard Card: DASHBOARD or MY STATUS or BTN_DASHBOARD
+    if upper_text in ("DASHBOARD", "MY DASHBOARD", "MY STATUS", "BTN_DASHBOARD"):
+        if user and company:
+            card_file = render_worker_dashboard_card(company, user, whitelist_entry)
+            card_url = f"{_base_public_url()}/cards/{card_file}"
+            caption = (
+                f"{company.name} ? {getattr(whitelist_entry, 'full_name', None) or getattr(user, 'name', 'Employee')}\n"
+                f"Role: {getattr(whitelist_entry, 'department', 'General')} / {getattr(whitelist_entry, 'role_title', 'Team Member')}\n"
+                f"Stage: {getattr(user, 'current_stage', 'Awakening')} | KPI: {getattr(user, 'active_kpi', None) or 'Pending'}"
+            )
+            if not send_whatsapp_image(sender_phone, card_url, caption):
+                send_whatsapp_message(sender_phone, caption)
+            send_whatsapp_buttons(
+                sender_phone,
+                "Choose your next action:",
+                [
+                    {"id": "BTN_LOG_EXEC", "title": "Log Execution"},
+                    {"id": "BTN_ESCALATE", "title": "Report Blocker"},
+                    {"id": "WHAT IS MY ROLE", "title": "My Role & KPI"},
+                ],
+            )
+            return True
+
+    # 3. HR Interactive Menu: HR or MENU
+    if upper_text in ("HR", "HR MENU", "MENU"):
+        target_co = company or Company.query.filter_by(invite_code="TK-TEST").first()
+        co_label = target_co.name if target_co else "Enterprise"
+        send_whatsapp_list(
+            sender_phone,
+            f"{co_label[:24]} HR Hub",
+            "Select an HR & workforce action below:",
+            "Open HR Menu",
+            [
+                {"id": "HR_TELEMETRY_CARD", "title": "Branded Telemetry Card", "description": "Send Trade Kings PNG scorecard & metrics"},
+                {"id": "HR_OPEN_BLOCKERS", "title": "Open Worker Blockers", "description": "View active escalations across departments"},
+                {"id": "HR_DIRECTIVE_HELP", "title": "Broadcast Directive", "description": "How to push priority directives to workers"},
+            ],
+        )
+        return True
+
+    if upper_text == "HR_TELEMETRY_CARD":
+        target_co = company or Company.query.filter_by(invite_code="TK-TEST").first()
+        if target_co:
+            active_users = UserState.query.filter_by(company_id=target_co.id).all()
+            open_esc = CorporateEscalation.query.filter_by(company_id=target_co.id, status="OPEN").count()
+            avg_mom = sum(float(getattr(u, "momentum_score", 50.0) or 50.0) for u in active_users) / len(active_users) if active_users else 0.0
+            avg_conf = sum(float(getattr(u, "confidence_index", 50.0) or 50.0) for u in active_users) / len(active_users) if active_users else 0.0
+            stages = {"Awakening": 0, "Regeneration": 0, "Mastery": 0}
+            for u in active_users:
+                st = (getattr(u, "current_stage", "Awakening") or "Awakening").capitalize()
+                stages[st] = stages.get(st, 0) + 1
+            card_file = render_hr_telemetry_card(target_co, len(active_users), getattr(target_co, "max_seats", 10) or 10, avg_mom, avg_conf, stages, open_esc)
+            card_url = f"{_base_public_url()}/cards/{card_file}"
+            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) ? Executive Telemetry"):
+                send_whatsapp_message(sender_phone, f"{target_co.name} Active Seats: {len(active_users)}/{getattr(target_co, 'max_seats', 10) or 10} | Open Blockers: {open_esc}")
+        return True
+
+    if upper_text == "HR_OPEN_BLOCKERS":
+        target_co = company or Company.query.filter_by(invite_code="TK-TEST").first()
+        if target_co:
+            items = CorporateEscalation.query.filter_by(company_id=target_co.id, status="OPEN").order_by(CorporateEscalation.id.desc()).limit(5).all()
+            if not items:
+                send_whatsapp_message(sender_phone, f"No open worker blockers for {target_co.name}.")
+            else:
+                lines = [f"Open Blockers ? {target_co.name}:"]
+                for it in items:
+                    lines.append(f"#{it.id} [{it.department}] {it.reporter_name}: {it.summary}")
+                send_whatsapp_message(sender_phone, "\n".join(lines))
+        return True
+
+    if upper_text == "HR_DIRECTIVE_HELP":
+        send_whatsapp_message(
+            sender_phone,
+            "To send an HR directive to workers:\nDIRECTIVE TK-TEST | ALL | <priority message>\nor\nDIRECTIVE TK-TEST | Commercial | <department message>"
+        )
+        return True
+
+    # 4. HR Directive Broadcast: DIRECTIVE <code> | <dept or ALL> | <message>
+    if upper_text.startswith("DIRECTIVE "):
+        parts = [p.strip() for p in text_clean[10:].split("|", 2)]
+        if len(parts) < 3:
+            send_whatsapp_message(sender_phone, "Format: DIRECTIVE TK-TEST | ALL | <message>")
+            return True
+        code_u, dept_u, msg_body = parts[0].upper(), parts[1], parts[2]
+        target_co = Company.query.filter_by(invite_code=code_u).first()
+        if not target_co:
+            send_whatsapp_message(sender_phone, f"Company code '{code_u}' not found.")
+            return True
+        directive = HRDirective(company_id=target_co.id, target_department=dept_u, message=msg_body)
+        db.session.add(directive)
+        db.session.commit()
+        entries = SeatWhitelist.query.filter_by(company_id=target_co.id).all()
+        sent_count = 0
+        for wl in entries:
+            if dept_u.upper() != "ALL" and (wl.department or "").strip().lower() != dept_u.strip().lower():
+                continue
+            target_phone = normalize_phone(wl.phone_number)
+            if target_phone:
+                send_whatsapp_message(
+                    target_phone,
+                    f"HR DIRECTIVE ? {target_co.name} ({dept_u}):\n{msg_body}"
+                )
+                sent_count += 1
+        send_whatsapp_message(sender_phone, f"Directive #{directive.id} logged and delivered to {sent_count} whitelisted seat(s).")
+        return True
+
+    return False
+
+@app.route("/admin/companies/logo", methods=["POST"])
+def admin_set_company_logo():
+    admin_key = (request.headers.get("X-Admin-Key") or "").strip()
+    expected_key = (os.getenv("VAULT9_ADMIN_KEY") or "vault9_master_admin_2026").strip()
+    if admin_key != expected_key:
+        return {"error": "Unauthorized"}, 401
+    data = request.get_json(silent=True) or {}
+    code = (data.get("invite_code") or "").strip().upper()
+    company = Company.query.filter_by(invite_code=code).first()
+    if not company:
+        return {"error": f"Company code '{code}' not found"}, 404
+    if "logo_url" in data:
+        company.logo_url = (data.get("logo_url") or "").strip() or None
+    if "brand_color" in data and data.get("brand_color"):
+        company.brand_color = str(data.get("brand_color")).strip()
+    db.session.commit()
+    return {"status": "ok", "invite_code": company.invite_code, "logo_url": company.logo_url, "brand_color": company.brand_color}
 
 @app.route("/cards/<filename>")
 def serve_dashboard_card(filename):
