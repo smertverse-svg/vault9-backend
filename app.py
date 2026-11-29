@@ -51,7 +51,7 @@ BASE_SYSTEM_INSTRUCTION = (
     "and 9 Capitals of Wealth (Financial, Intellectual, Social, Spiritual, Physical, Emotional, Cultural, Experiential, Reputation), "
     "and demand bulletproof thinking. "
     "CONFIDENCE & SELF-EXECUTION PROTOCOL: Never validate hesitation, passive framing ('I'll try', 'maybe', 'hoping to'), or self-doubt. "
-    "When a user exhibits low confidence or hesitation (via text or transcribed voice notes), intercept immediately, "
+    "When a user exhibits low confidence or hesitation (via text or transcribed voice/video notes), intercept immediately, "
     "strip away excuses, and demand concrete execution windows and uncompromising mental authority. "
     "NEVER use repetitive introductory templates, boilerplate tags, or meta-commentary like 'I received your input'. "
     "Jump straight into the attack. Challenge the user directly, expose contradictions, and keep responses sharp and concise for WhatsApp."
@@ -316,7 +316,7 @@ def home():
         "brains": "OpenAI GPT-4o-mini (Primary) -> Claude 3.5 Sonnet -> Gemini 3.8 Flash",
         "persistence": "Active",
         "stages": ["AWAKENING", "REGENERATION", "MASTERY"],
-        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, Auto-Multimodal Accessibility & Whisper Audio Enabled)"
+        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, Auto-Multimodal Accessibility & Whisper Audio/Video Enabled)"
     }), 200
 
 
@@ -358,19 +358,19 @@ def privacy_policy():
 
     <h2>1. Information We Collect</h2>
     <ul>
-      <li><strong>WhatsApp Contact &amp; Message Content:</strong> When you message Vault 9 on WhatsApp, we receive your phone number, message text, and audio voice notes (which are transcribed to text to generate responses).</li>
+      <li><strong>WhatsApp Contact &amp; Message Content:</strong> When you message Vault 9 on WhatsApp, we receive your phone number, message text, audio voice notes, and video notes (whose audio tracks are transcribed to text to generate responses).</li>
       <li><strong>Coaching &amp; Session State:</strong> We store recent conversation history and coaching state/telemetry used to maintain context and tailor responses.</li>
     </ul>
 
     <h2>2. How We Use Information</h2>
     <ul>
-      <li>To transcribe voice messages, generate coaching responses, and match your preferred response format (voice or text).</li>
+      <li>To transcribe voice and video messages, generate coaching responses, and match your preferred response format (voice or text).</li>
       <li>To operate, maintain, troubleshoot, and secure the Vault 9 service.</li>
       <li>We do not sell user data or use platform data for unauthorized profiling or data brokers.</li>
     </ul>
 
     <h2>3. Third-Party Service Providers</h2>
-    <p>Messages and audio inputs may be transmitted to hosting and AI processing providers strictly as necessary to generate your requested coaching response and deliver WhatsApp messages.</p>
+    <p>Messages and media inputs may be transmitted to hosting and AI processing providers strictly as necessary to generate your requested coaching response and deliver WhatsApp messages.</p>
 
     <h2>4. Data Retention &amp; Deletion Instructions</h2>
     <p>We retain conversation and session records as needed to provide the service. To request deletion of your data, email <a href="mailto:smertverse@gmail.com">smertverse@gmail.com</a> with the subject line <strong>"Vault 9 Data Deletion Request"</strong> and include the WhatsApp phone number you used with Vault 9. We will process verified deletion requests promptly.</p>
@@ -420,7 +420,7 @@ def terms_of_service():
     <p>By interacting with Vault 9 ("we," "our," or "us") via WhatsApp or related services, you agree to these Terms of Service.</p>
 
     <h2>1. Nature of the Service</h2>
-    <p>Vault 9 provides automated cognitive coaching, strategic questioning, and execution accountability through text and voice messages. Responses are generated with AI systems and are intended for personal and strategic development only, not as legal, financial, medical, or clinical advice.</p>
+    <p>Vault 9 provides automated cognitive coaching, strategic questioning, and execution accountability through text, voice, and video messages. Responses are generated with AI systems and are intended for personal and strategic development only, not as legal, financial, medical, or clinical advice.</p>
 
     <h2>2. Acceptable Use</h2>
     <p>You agree to use Vault 9 lawfully and responsibly. Do not send unlawful, abusive, harmful, or disruptive traffic, or attempt to interfere with service operations.</p>
@@ -619,7 +619,13 @@ def webhook():
                             message_text = message.get("text", {}).get("body")
                         elif msg_type == "audio":
                             audio_id = message.get("audio", {}).get("id")
-                            message_text = transcribe_whatsapp_audio(audio_id)
+                            message_text = transcribe_whatsapp_media(audio_id, default_filename="voice_note.ogg")
+                        elif msg_type == "video":
+                            video_obj = message.get("video", {})
+                            video_id = video_obj.get("id")
+                            caption = (video_obj.get("caption") or "").strip()
+                            transcript = transcribe_whatsapp_media(video_id, default_filename="video_note.mp4")
+                            message_text = f"{caption}\n{transcript}".strip() if caption else transcript
 
                         if sender_phone and message_text:
                             process_incoming_message(sender_phone, message_text, incoming_type=msg_type)
@@ -630,34 +636,34 @@ def webhook():
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
-def transcribe_whatsapp_audio(audio_id):
-    """Downloads a WhatsApp audio file using Meta Graph API and transcribes it via OpenAI Whisper."""
-    if not openai_client or not audio_id:
-        return "[Audio message received, but transcription unavailable]"
+def transcribe_whatsapp_media(media_id, default_filename="voice_note.ogg"):
+    """Downloads a WhatsApp audio or video file using Meta Graph API and transcribes it via OpenAI Whisper."""
+    if not openai_client or not media_id:
+        return "[Media message received, but transcription unavailable]"
 
     try:
-        media_url_endpoint = f"https://graph.facebook.com/v21.0/{audio_id}"
+        media_url_endpoint = f"https://graph.facebook.com/v21.0/{media_id}"
         headers = {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"}
         resp = requests.get(media_url_endpoint, headers=headers, timeout=(5, 15))
         media_data = resp.json()
         download_url = media_data.get("url")
 
         if not download_url:
-            return "[Failed to retrieve audio download URL from Meta]"
+            return "[Failed to retrieve media download URL from Meta]"
 
-        audio_resp = requests.get(download_url, headers=headers, timeout=(5, 30))
-        audio_file_bytes = io.BytesIO(audio_resp.content)
-        audio_file_bytes.name = "voice_note.ogg"
+        media_resp = requests.get(download_url, headers=headers, timeout=(5, 30))
+        media_file_bytes = io.BytesIO(media_resp.content)
+        media_file_bytes.name = default_filename
 
         transcript = openai_client.audio.transcriptions.create(
             model="whisper-1",
-            file=audio_file_bytes
+            file=media_file_bytes
         )
-        print(f"Whisper Transcription Success: {transcript.text}")
+        print(f"Whisper Transcription Success ({default_filename}): {transcript.text}")
         return transcript.text
     except Exception as e:
-        print(f"Audio transcription error: {e}")
-        return "[Error processing voice note transcription]"
+        print(f"Media transcription error ({default_filename}): {e}")
+        return "[Error processing media note transcription]"
 
 
 def analyze_user_telemetry(sender_phone, message_text):
@@ -714,7 +720,7 @@ def analyze_user_telemetry(sender_phone, message_text):
 
 def process_incoming_message(sender_phone, message_text, incoming_type="text"):
     clean_phone = normalize_phone(sender_phone)
-    user_pref = "voice" if incoming_type == "audio" else "text"
+    user_pref = "voice" if incoming_type in ("audio", "video") else "text"
     reply_text = None
     ai_success = False
 
