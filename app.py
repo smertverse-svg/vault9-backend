@@ -2,6 +2,7 @@ import os
 import re
 import json
 import io
+import base64
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, request, jsonify
@@ -51,7 +52,7 @@ BASE_SYSTEM_INSTRUCTION = (
     "and 9 Capitals of Wealth (Financial, Intellectual, Social, Spiritual, Physical, Emotional, Cultural, Experiential, Reputation), "
     "and demand bulletproof thinking. "
     "CONFIDENCE & SELF-EXECUTION PROTOCOL: Never validate hesitation, passive framing ('I'll try', 'maybe', 'hoping to'), or self-doubt. "
-    "When a user exhibits low confidence or hesitation (via text or transcribed voice/video notes), intercept immediately, "
+    "When a user exhibits low confidence or hesitation (via text, transcribed voice/video notes, or submitted images), intercept immediately, "
     "strip away excuses, and demand concrete execution windows and uncompromising mental authority. "
     "NEVER use repetitive introductory templates, boilerplate tags, or meta-commentary like 'I received your input'. "
     "Jump straight into the attack. Challenge the user directly, expose contradictions, and keep responses sharp and concise for WhatsApp."
@@ -313,10 +314,10 @@ def home():
     return jsonify({
         "status": "Vault 9 Backend is Live",
         "pillar": "Bridge Muunganisha",
-        "brains": "OpenAI GPT-4o-mini (Primary) -> Claude 3.5 Sonnet -> Gemini 3.8 Flash",
+        "brains": "OpenAI GPT-4o-mini (Primary + Vision) -> Claude 3.5 Sonnet -> Gemini 3.8 Flash",
         "persistence": "Active",
         "stages": ["AWAKENING", "REGENERATION", "MASTERY"],
-        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, Auto-Multimodal Accessibility & Whisper Audio/Video Enabled)"
+        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, Multimodal Text/Audio/Video/Vision Enabled)"
     }), 200
 
 
@@ -358,13 +359,13 @@ def privacy_policy():
 
     <h2>1. Information We Collect</h2>
     <ul>
-      <li><strong>WhatsApp Contact &amp; Message Content:</strong> When you message Vault 9 on WhatsApp, we receive your phone number, message text, audio voice notes, and video notes (whose audio tracks are transcribed to text to generate responses).</li>
+      <li><strong>WhatsApp Contact &amp; Message Content:</strong> When you message Vault 9 on WhatsApp, we receive your phone number, message text, audio voice notes, video notes, and images submitted for coaching or operational review.</li>
       <li><strong>Coaching &amp; Session State:</strong> We store recent conversation history and coaching state/telemetry used to maintain context and tailor responses.</li>
     </ul>
 
     <h2>2. How We Use Information</h2>
     <ul>
-      <li>To transcribe voice and video messages, generate coaching responses, and match your preferred response format (voice or text).</li>
+      <li>To transcribe voice and video messages, analyze submitted images, generate coaching responses, and deliver text and voice replies.</li>
       <li>To operate, maintain, troubleshoot, and secure the Vault 9 service.</li>
       <li>We do not sell user data or use platform data for unauthorized profiling or data brokers.</li>
     </ul>
@@ -420,7 +421,7 @@ def terms_of_service():
     <p>By interacting with Vault 9 ("we," "our," or "us") via WhatsApp or related services, you agree to these Terms of Service.</p>
 
     <h2>1. Nature of the Service</h2>
-    <p>Vault 9 provides automated cognitive coaching, strategic questioning, and execution accountability through text, voice, and video messages. Responses are generated with AI systems and are intended for personal and strategic development only, not as legal, financial, medical, or clinical advice.</p>
+    <p>Vault 9 provides automated cognitive coaching, strategic questioning, and execution accountability through text, voice, video, and image messages. Responses are generated with AI systems and are intended for personal and strategic development only, not as legal, financial, medical, or clinical advice.</p>
 
     <h2>2. Acceptable Use</h2>
     <p>You agree to use Vault 9 lawfully and responsibly. Do not send unlawful, abusive, harmful, or disruptive traffic, or attempt to interfere with service operations.</p>
@@ -614,6 +615,7 @@ def webhook():
                         msg_type = message.get("type")
 
                         message_text = None
+                        image_data_url = None
 
                         if msg_type == "text":
                             message_text = message.get("text", {}).get("body")
@@ -626,14 +628,59 @@ def webhook():
                             caption = (video_obj.get("caption") or "").strip()
                             transcript = transcribe_whatsapp_media(video_id, default_filename="video_note.mp4")
                             message_text = f"{caption}\n{transcript}".strip() if caption else transcript
+                        elif msg_type == "image":
+                            image_obj = message.get("image", {})
+                            image_id = image_obj.get("id")
+                            caption = (image_obj.get("caption") or "").strip()
+                            image_data_url = download_whatsapp_image_data_url(image_id)
+                            message_text = (
+                                f"[Image submitted] {caption}"
+                                if caption
+                                else "[Image submitted for strategic review and execution audit]"
+                            )
 
                         if sender_phone and message_text:
-                            process_incoming_message(sender_phone, message_text, incoming_type=msg_type)
+                            process_incoming_message(
+                                sender_phone,
+                                message_text,
+                                incoming_type=msg_type,
+                                image_data_url=image_data_url,
+                            )
 
         return jsonify({"status": "EVENT_RECEIVED"}), 200
     except Exception as e:
         print(f"Webhook Error: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+def download_whatsapp_image_data_url(media_id):
+    """Downloads a WhatsApp image via Meta Graph API and returns a base64 data URL for multimodal vision."""
+    if not media_id:
+        return None
+
+    try:
+        media_url_endpoint = f"https://graph.facebook.com/v21.0/{media_id}"
+        headers = {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"}
+        resp = requests.get(media_url_endpoint, headers=headers, timeout=(5, 15))
+        media_data = resp.json()
+        download_url = media_data.get("url")
+        mime_type = media_data.get("mime_type") or "image/jpeg"
+
+        if not download_url:
+            print(f"Failed to retrieve image download URL from Meta: {media_data}")
+            return None
+
+        img_resp = requests.get(download_url, headers=headers, timeout=(5, 30))
+        if img_resp.status_code != 200 or not img_resp.content:
+            print(f"Failed to download image bytes: HTTP {img_resp.status_code}")
+            return None
+
+        b64_str = base64.b64encode(img_resp.content).decode("utf-8")
+        print(f"Image Download Success ({mime_type}, {len(img_resp.content)} bytes)")
+        return f"data:{mime_type};base64,{b64_str}"
+    except Exception as e:
+        print(f"Image download error: {e}")
+        return None
 
 
 def transcribe_whatsapp_media(media_id, default_filename="voice_note.ogg"):
@@ -666,8 +713,8 @@ def transcribe_whatsapp_media(media_id, default_filename="voice_note.ogg"):
         return "[Error processing media note transcription]"
 
 
-def analyze_user_telemetry(sender_phone, message_text):
-    """Scans incoming text to extract cognitive telemetry, confidence index, and compromised capital."""
+def analyze_user_telemetry(sender_phone, message_text, image_data_url=None):
+    """Scans incoming text (and optional image) to extract cognitive telemetry, confidence index, and compromised capital."""
     clean_phone = normalize_phone(sender_phone)
     state = get_or_create_user_state(clean_phone)
 
@@ -675,7 +722,7 @@ def analyze_user_telemetry(sender_phone, message_text):
         return state
 
     system_prompt = (
-        "Analyze the following user input and return a strict JSON object with these keys: "
+        "Analyze the following user input (and attached image if present) and return a strict JSON object with these keys: "
         "'momentum_shift' (float between -5.0 and +5.0 representing change in drive), "
         "'confidence_index' (float between 0.0 and 100.0 representing the user's certainty, conviction, and lack of hesitation), "
         "'cognitive_load' (one of: 'strategic', 'tactical', 'overwhelmed'), "
@@ -685,11 +732,19 @@ def analyze_user_telemetry(sender_phone, message_text):
     )
 
     try:
+        if image_data_url:
+            user_content = [
+                {"type": "text", "text": message_text},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
+            ]
+        else:
+            user_content = message_text
+
         response = openai_client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": message_text}
+                {"role": "user", "content": user_content}
             ],
             response_format={"type": "json_object"}
         )
@@ -718,9 +773,15 @@ def analyze_user_telemetry(sender_phone, message_text):
         return state
 
 
-def process_incoming_message(sender_phone, message_text, incoming_type="text"):
+def process_incoming_message(sender_phone, message_text, incoming_type="text", image_data_url=None):
     clean_phone = normalize_phone(sender_phone)
-    user_pref = "voice" if incoming_type in ("audio", "video") else "text"
+    if incoming_type == "image":
+        user_pref = "both"
+    elif incoming_type in ("audio", "video"):
+        user_pref = "voice"
+    else:
+        user_pref = "text"
+
     reply_text = None
     ai_success = False
 
@@ -748,7 +809,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text"):
             return
 
         # Analyze telemetry & evaluate stage gates (AWAKENING -> REGENERATION -> MASTERY)
-        user_state = analyze_user_telemetry(clean_phone, message_text)
+        user_state = analyze_user_telemetry(clean_phone, message_text, image_data_url=image_data_url)
         evaluate_stage_gates(user_state, message_text)
 
         momentum = float(user_state.momentum_score) if user_state else 50.0
@@ -795,14 +856,24 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text"):
 
         full_system_instruction = BASE_SYSTEM_INSTRUCTION + state_context
 
-        # --- ATTEMPT 1: OpenAI GPT-4o-mini ---
+        # --- ATTEMPT 1: OpenAI GPT-4o-mini (supports text + multimodal vision) ---
         if openai_client:
             try:
                 openai_messages = [{"role": "system", "content": full_system_instruction}]
                 for chat in recent_chats:
                     role = "user" if chat.role == "user" else "assistant"
                     openai_messages.append({"role": role, "content": chat.message})
-                openai_messages.append({"role": "user", "content": message_text})
+
+                if image_data_url:
+                    openai_messages.append({
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": message_text},
+                            {"type": "image_url", "image_url": {"url": image_data_url}},
+                        ],
+                    })
+                else:
+                    openai_messages.append({"role": "user", "content": message_text})
 
                 response = openai_client.chat.completions.create(
                     model="gpt-4o-mini",
@@ -895,60 +966,75 @@ def send_whatsapp_message(recipient_phone, text_message):
         print(f"Failed to send WhatsApp message: {response.json()}")
 
 
+def send_whatsapp_voice_note(recipient_phone, text_message):
+    """Synthesizes Opus/Ogg speech via OpenAI TTS and sends it as a WhatsApp voice note. Returns True on success."""
+    if not openai_client:
+        return False
+
+    try:
+        speech_file_path = "/tmp/vault9_response.ogg"
+        response = openai_client.audio.speech.create(
+            model="tts-1",
+            voice="onyx",
+            input=text_message,
+            response_format="opus"
+        )
+        response.stream_to_file(speech_file_path)
+
+        upload_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
+        headers = {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"}
+
+        with open(speech_file_path, "rb") as audio_file:
+            files = {
+                "file": ("vault9_response.ogg", audio_file, "audio/ogg")
+            }
+            data = {
+                "messaging_product": "whatsapp",
+                "type": "audio"
+            }
+            upload_resp = requests.post(upload_url, headers=headers, files=files, data=data, timeout=(5, 30))
+            media_data = upload_resp.json()
+            media_id = media_data.get("id")
+
+        if not media_id:
+            print(f"Failed to upload audio media to Meta ({media_data}).")
+            return False
+
+        msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
+        msg_payload = {
+            "messaging_product": "whatsapp",
+            "to": recipient_phone,
+            "type": "audio",
+            "audio": {"id": media_id}
+        }
+        msg_resp = requests.post(
+            msg_url,
+            headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}", "Content-Type": "application/json"},
+            json=msg_payload,
+            timeout=(5, 15)
+        )
+        if msg_resp.status_code != 200:
+            print(f"Failed to send WhatsApp audio message: {msg_resp.json()}")
+            return False
+
+        return True
+    except Exception as e:
+        print(f"Multimodal TTS error ({e}).")
+        return False
+
+
 def send_whatsapp_multimodal_response(recipient_phone, text_message, preference="text"):
     """
     Handles universal accessibility routing:
-- 'text': Standard WhatsApp text message.
-- 'voice': Converts text response to a true Opus/Ogg voice note via OpenAI TTS.
+    - 'text': Standard WhatsApp text message.
+    - 'voice': Opus/Ogg voice note (falls back to text if TTS fails).
+    - 'both': Sends both the written text message and the Opus/Ogg voice note.
     """
-    if preference == "voice" and openai_client:
-        try:
-            speech_file_path = "/tmp/vault9_response.ogg"
-            response = openai_client.audio.speech.create(
-                model="tts-1",
-                voice="onyx",
-                input=text_message,
-                response_format="opus"
-            )
-            response.stream_to_file(speech_file_path)
-
-            upload_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/media"
-            headers = {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}"}
-
-            with open(speech_file_path, "rb") as audio_file:
-                files = {
-                    "file": ("vault9_response.ogg", audio_file, "audio/ogg")
-                }
-                data = {
-                    "messaging_product": "whatsapp",
-                    "type": "audio"
-                }
-                upload_resp = requests.post(upload_url, headers=headers, files=files, data=data, timeout=(5, 30))
-                media_data = upload_resp.json()
-                media_id = media_data.get("id")
-
-            if media_id:
-                msg_url = f"https://graph.facebook.com/v21.0/{PHONE_NUMBER_ID}/messages"
-                msg_payload = {
-                    "messaging_product": "whatsapp",
-                    "to": recipient_phone,
-                    "type": "audio",
-                    "audio": {"id": media_id}
-                }
-                msg_resp = requests.post(
-                    msg_url,
-                    headers={"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}", "Content-Type": "application/json"},
-                    json=msg_payload,
-                    timeout=(5, 15)
-                )
-                if msg_resp.status_code != 200:
-                    print(f"Failed to send WhatsApp audio message, falling back to text: {msg_resp.json()}")
-                    send_whatsapp_message(recipient_phone, text_message)
-            else:
-                print(f"Failed to upload audio media to Meta ({media_data}), falling back to text.")
-                send_whatsapp_message(recipient_phone, text_message)
-        except Exception as e:
-            print(f"Multimodal TTS error ({e}), falling back to text.")
+    if preference == "both":
+        send_whatsapp_message(recipient_phone, text_message)
+        send_whatsapp_voice_note(recipient_phone, text_message)
+    elif preference == "voice":
+        if not send_whatsapp_voice_note(recipient_phone, text_message):
             send_whatsapp_message(recipient_phone, text_message)
     else:
         send_whatsapp_message(recipient_phone, text_message)
