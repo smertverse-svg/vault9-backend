@@ -19,7 +19,9 @@ app = Flask(__name__)
 # Database configuration (supports DATABASE_URI or DATABASE_URL, SQLite or PostgreSQL)
 raw_db_url = os.getenv('DATABASE_URI') or os.getenv('DATABASE_URL') or 'sqlite:///vault9.db'
 if raw_db_url.startswith('postgres://'):
-    raw_db_url = raw_db_url.replace('postgres://', 'postgresql://', 1)
+    raw_db_url = raw_db_url.replace('postgres://', 'postgresql+psycopg2://', 1)
+elif raw_db_url.startswith('postgresql://'):
+    raw_db_url = raw_db_url.replace('postgresql://', 'postgresql+psycopg2://', 1)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = raw_db_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
@@ -54,7 +56,7 @@ BASE_SYSTEM_INSTRUCTION = (
     "CONFIDENCE & SELF-EXECUTION PROTOCOL: Never validate hesitation, passive framing ('I'll try', 'maybe', 'hoping to'), or self-doubt. "
     "When a user exhibits low confidence or hesitation (via text, transcribed voice/video notes, or submitted images), intercept immediately, "
     "strip away excuses, and demand concrete execution windows and uncompromising mental authority. "
-    "NEVER use repetitive introductory templates, boilerplate tags, or meta-commentary like 'I received your input'. "
+    "CORPORATE PROFILE TRANSPARENCY: If an employee asks about their role, department, company, or KPI (e.g., 'what is my role'), state their exact recorded Company, Department, Role Title, and KPI from [CORPORATE TENANT] clearly before challenging them on execution. NEVER use repetitive introductory templates, boilerplate tags, or meta-commentary like 'I received your input'. "
     "Jump straight into the attack. Challenge the user directly, expose contradictions, and keep responses sharp and concise for WhatsApp."
 )
 
@@ -93,7 +95,7 @@ def require_admin(fn):
 
 
 def normalize_phone(phone: str) -> str:
-    return re.sub(r"[^\d+]", "", str(phone or "")).strip()
+    return re.sub(r"\D", "", str(phone or "")).strip()
 
 
 def get_or_create_user_state(phone_number: str) -> UserState:
