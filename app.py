@@ -183,7 +183,8 @@ def release_corporate_seat(state: UserState) -> str:
 
 def handle_hr_whatsapp_commands(text: str) -> str | None:
     """
-    Allows HR/Admins to manage company whitelists and check telemetry directly in WhatsApp:
+    Allows HR/Admins to manage company whitelists, update active employee roles/departments,
+    and check telemetry directly in WhatsApp:
     1) WHITELIST <CODE> | <ADMIN_KEY>
        +260970000001 - Full Name - Department - Role
     2) TELEMETRY <CODE> | <ADMIN_KEY>
@@ -230,6 +231,23 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
             department = parts[2] if len(parts) >= 3 else ""
             role_title = parts[3] if len(parts) >= 4 else department
 
+            # If the employee has already claimed their seat, update their active UserState profile directly
+            active_user = UserState.query.filter_by(
+                company_id=company.id,
+                phone_number=phone,
+                is_licensed=True,
+            ).first()
+
+            if active_user:
+                if full_name:
+                    active_user.full_name = full_name
+                if department:
+                    active_user.department = department
+                if role_title:
+                    active_user.role_title = role_title
+                updated += 1
+                continue
+
             existing = SeatWhitelist.query.filter_by(
                 company_id=company.id,
                 phone_number=phone,
@@ -262,7 +280,7 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         )
         if skipped:
             summary += f"\n• Skipped ({len(skipped)} invalid phone line(s))"
-        summary += "\nEmployees can now message Vault 9 directly to claim their seats."
+        summary += "\nEmployees can now message Vault 9 directly to claim or continue coaching."
         return summary
 
     # Command 2: TELEMETRY <CODE> | <ADMIN_KEY>
@@ -710,6 +728,22 @@ def add_company_whitelist(invite_code):
         phone = normalize_phone(item.get("phone_number", ""))
         if not phone:
             continue
+
+        active_user = UserState.query.filter_by(
+            company_id=company.id,
+            phone_number=phone,
+            is_licensed=True,
+        ).first()
+        if active_user:
+            if item.get("full_name"):
+                active_user.full_name = item["full_name"]
+            if item.get("department"):
+                active_user.department = item["department"]
+            if item.get("role_title"):
+                active_user.role_title = item["role_title"]
+            updated += 1
+            continue
+
         existing = SeatWhitelist.query.filter_by(
             company_id=company.id,
             phone_number=phone,
