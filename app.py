@@ -1487,6 +1487,12 @@ def serve_brand_asset(filename):
     asset_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
     return send_from_directory(asset_dir, safe_name, mimetype="image/png")
 
+
+@app.route("/brand-logo")
+def serve_trade_kings_logo():
+    logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade_kings_logo.png")
+    return send_from_directory(os.path.dirname(logo_path), os.path.basename(logo_path), mimetype="image/png")
+
 @app.route("/cards/<filename>")
 def serve_dashboard_card(filename):
     safe_name = os.path.basename(filename)
