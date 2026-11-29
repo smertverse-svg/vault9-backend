@@ -1,5 +1,5 @@
 from pathlib import Path
-﻿import os
+import os
 import uuid
 import requests
 from io import BytesIO
