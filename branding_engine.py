@@ -19,18 +19,37 @@ def _load_font(size: int, bold: bool = False):
     return ImageFont.load_default()
 
 
-def _fetch_logo(logo_url: str, max_size=(140, 140)):
-    if not logo_url:
-        return None
-    try:
-        resp = requests.get(logo_url, timeout=6)
-        resp.raise_for_status()
-        img = Image.open(BytesIO(resp.content)).convert("RGBA")
-        img.thumbnail(max_size, Image.Resampling.LANCZOS)
-        return img
-    except Exception:
-        return None
+def _fetch_logo(logo_url):
+    local_logo = Path(__file__).resolve().parent / "assets" / "trade_kings_logo.png"
+    url_str = (logo_url or "").strip()
 
+    # If local trade_kings_logo.png exists and URL is local/brand asset or empty, use disk directly
+    if local_logo.exists() and (
+        not url_str
+        or "/brand-logo" in url_str
+        or "/assets/trade_kings_logo.png" in url_str
+        or "YOUR_HOSTED_LOGO_URL" in url_str
+        or "REAL_TRADE_KINGS_LOGO_URL" in url_str
+    ):
+        try:
+            return Image.open(local_logo).convert("RGBA")
+        except Exception:
+            pass
+
+    if url_str:
+        try:
+            resp = requests.get(url_str, timeout=6)
+            if resp.status_code == 200 and resp.content:
+                return Image.open(io.BytesIO(resp.content)).convert("RGBA")
+        except Exception:
+            pass
+
+    if local_logo.exists():
+        try:
+            return Image.open(local_logo).convert("RGBA")
+        except Exception:
+            pass
+    return None
 
 def _hex_to_rgb(hex_color: str, fallback=(200, 150, 62)):
     try:
