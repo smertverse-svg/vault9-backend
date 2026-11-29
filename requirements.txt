@@ -6,3 +6,4 @@ openai
 google-genai
 gunicorn
 psycopg2-binary
+Pillow

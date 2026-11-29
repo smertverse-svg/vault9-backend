@@ -117,3 +117,24 @@ class ConversationHistory(db.Model):
     role = db.Column(db.String(20), nullable=False)  # 'user' or 'assistant'
     message = db.Column(db.Text, nullable=False)
     created_at = db.Column(db.DateTime, default=utc_now, index=True)
+
+class CorporateEscalation(db.Model):
+    __tablename__ = 'corporate_escalations'
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False)
+    reporter_phone = db.Column(db.String(30), nullable=False)
+    reporter_name = db.Column(db.String(120), nullable=True)
+    department = db.Column(db.String(120), nullable=True)
+    role_title = db.Column(db.String(120), nullable=True)
+    summary = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(30), default='OPEN')
+    created_at = db.Column(db.DateTime, default=db.func.now())
+
+
+class HRDirective(db.Model):
+    __tablename__ = 'hr_directives'
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False)
+    target_department = db.Column(db.String(120), default='ALL')
+    message = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=db.func.now())

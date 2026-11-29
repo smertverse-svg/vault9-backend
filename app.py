@@ -33,6 +33,12 @@ from models import Company, SeatWhitelist, ConversationHistory, UserState, Farme
 
 with app.app_context():
     db.create_all()
+try:
+    with db.engine.begin() as conn:
+        conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)"))
+        conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS brand_color VARCHAR(20) DEFAULT '#C8963E'"))
+except Exception:
+    pass
 
 # Meta & WhatsApp Configuration
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "vault9_secure_verify_token")
@@ -1285,6 +1291,18 @@ def send_whatsapp_multimodal_response(recipient_phone, text_message, preference=
     else:
         send_whatsapp_message(recipient_phone, text_message)
 
+
+
+from flask import send_from_directory
+from sqlalchemy import text
+from branding_engine import CARD_DIR, render_worker_dashboard_card, render_hr_telemetry_card
+from whatsapp_ui import extract_incoming_text, send_whatsapp_image, send_whatsapp_buttons, send_whatsapp_list
+from models import Company, SeatWhitelist, CorporateEscalation, HRDirective
+
+@app.route("/cards/<filename>")
+def serve_dashboard_card(filename):
+    safe_name = os.path.basename(filename)
+    return send_from_directory(CARD_DIR, safe_name, mimetype="image/png")
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
