@@ -9,6 +9,27 @@ CARD_DIR = "/tmp/vault9_cards"
 os.makedirs(CARD_DIR, exist_ok=True)
 
 
+
+def _paste_shadow(base_img, box, radius=16, offset=(0, 8), blur_radius=10, alpha=95):
+    from PIL import Image, ImageDraw, ImageFilter
+    x1, y1, x2, y2 = [int(v) for v in box]
+    pad = blur_radius * 2 + max(abs(offset[0]), abs(offset[1])) + 6
+    sx1 = max(0, x1 - pad)
+    sy1 = max(0, y1 - pad)
+    sx2 = min(base_img.width, x2 + pad)
+    sy2 = min(base_img.height, y2 + pad)
+    if sx2 <= sx1 or sy2 <= sy1:
+        return
+    patch = Image.new("RGBA", (sx2 - sx1, sy2 - sy1), (0, 0, 0, 0))
+    pdraw = ImageDraw.Draw(patch)
+    rx1 = (x1 - sx1) + offset[0]
+    ry1 = (y1 - sy1) + offset[1]
+    rx2 = (x2 - sx1) + offset[0]
+    ry2 = (y2 - sy1) + offset[1]
+    pdraw.rounded_rectangle([rx1, ry1, rx2, ry2], radius=radius, fill=(0, 0, 0, alpha))
+    patch = patch.filter(ImageFilter.GaussianBlur(blur_radius))
+    base_img.paste(patch, (sx1, sy1), patch)
+
 def _load_font(size: int, bold: bool = False):
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -77,20 +98,24 @@ def render_worker_dashboard_card(company, user, whitelist_entry) -> str:
     logo = _fetch_logo(getattr(company, "logo_url", None))
     text_x = 80
     if logo:
-        badge_x1, badge_y1, badge_x2, badge_y2 = 68, 56, 212, 200
+        badge_x1, badge_y1, badge_x2, badge_y2 = 64, 52, 248, 236
+        _paste_shadow(img, [badge_x1, badge_y1, badge_x2, badge_y2], radius=20, offset=(0, 8), blur_radius=10, alpha=110)
         draw.rounded_rectangle(
             [badge_x1, badge_y1, badge_x2, badge_y2],
-            radius=18,
+            radius=20,
             fill=(255, 255, 255),
             outline=accent,
             width=2,
         )
         badge_logo = logo.copy().convert("RGBA")
-        badge_logo.thumbnail((badge_x2 - badge_x1 - 12, badge_y2 - badge_y1 - 12))
+        bbox = badge_logo.getbbox()
+        if bbox:
+            badge_logo = badge_logo.crop(bbox)
+        badge_logo.thumbnail((badge_x2 - badge_x1 - 16, badge_y2 - badge_y1 - 16))
         px = badge_x1 + ((badge_x2 - badge_x1) - badge_logo.width) // 2
         py = badge_y1 + ((badge_y2 - badge_y1) - badge_logo.height) // 2
         img.paste(badge_logo, (px, py), badge_logo)
-        text_x = badge_x2 + 24
+        text_x = badge_x2 + 26
 
     f_company = _load_font(34, bold=True)
     f_sub = _load_font(22, bold=False)
