@@ -177,6 +177,151 @@ def release_corporate_seat(state: UserState) -> str:
     return f"Corporate seat for {company_name} released. You are back in standard Vault 9 mode."
 
 
+def handle_hr_whatsapp_commands(text: str) -> str | None:
+    """
+    Allows HR/Admins to manage company whitelists and check telemetry directly in WhatsApp:
+    1) WHITELIST <CODE> | <ADMIN_KEY>
+       +260970000001 - Full Name - Department - Role
+    2) TELEMETRY <CODE> | <ADMIN_KEY>
+    3) UNWHITELIST <CODE> | <ADMIN_KEY> | +260970000001
+    """
+    clean = (text or "").strip()
+    lines = [line.strip() for line in clean.splitlines() if line.strip()]
+    if not lines:
+        return None
+
+    header = lines[0]
+
+    # Command 1: WHITELIST <CODE> | <ADMIN_KEY>
+    wl_match = re.match(r"^\s*WHITELIST\s+([A-Z0-9_-]{3,40})\s*\|\s*(\S+)\s*$", header, re.IGNORECASE)
+    if wl_match:
+        code = wl_match.group(1).upper()
+        provided_key = wl_match.group(2).strip()
+        if not ADMIN_API_KEY or provided_key != ADMIN_API_KEY:
+            return "Unauthorized HR command: invalid admin key."
+
+        company = Company.query.filter_by(invite_code=code).first()
+        if not company:
+            return f"Company code '{code}' not found."
+
+        if len(lines) < 2:
+            return (
+                f"Include at least one employee line below the header:\n"
+                f"WHITELIST {code} | <ADMIN_KEY>\n"
+                f"+260970000001 - Bwalya Mumba - Supply Chain - Distribution Lead"
+            )
+
+        added = 0
+        updated = 0
+        skipped = []
+
+        for entry_line in lines[1:]:
+            parts = [p.strip() for p in re.split(r"\s*[-–—|]\s*", entry_line) if p.strip()]
+            phone = normalize_phone(parts[0]) if parts else ""
+            if len(re.sub(r"\D", "", phone)) < 9:
+                skipped.append(entry_line)
+                continue
+
+            full_name = parts[1] if len(parts) >= 2 else ""
+            department = parts[2] if len(parts) >= 3 else ""
+            role_title = parts[3] if len(parts) >= 4 else department
+
+            existing = SeatWhitelist.query.filter_by(
+                company_id=company.id,
+                phone_number=phone,
+                claimed=False,
+            ).first()
+
+            if existing:
+                if full_name:
+                    existing.full_name = full_name
+                if department:
+                    existing.department = department
+                if role_title:
+                    existing.role_title = role_title
+                updated += 1
+            else:
+                db.session.add(SeatWhitelist(
+                    company_id=company.id,
+                    phone_number=phone,
+                    full_name=full_name,
+                    department=department,
+                    role_title=role_title,
+                ))
+                added += 1
+
+        db.session.commit()
+        summary = (
+            f"HR Whitelist Updated for {company.name} ({code}):\n"
+            f"• Added: {added}\n"
+            f"• Updated: {updated}"
+        )
+        if skipped:
+            summary += f"\n• Skipped ({len(skipped)} invalid phone line(s))"
+        summary += "\nEmployees can now message Vault 9 directly to claim their seats."
+        return summary
+
+    # Command 2: TELEMETRY <CODE> | <ADMIN_KEY>
+    tel_match = re.match(r"^\s*TELEMETRY\s+([A-Z0-9_-]{3,40})\s*\|\s*(\S+)\s*$", header, re.IGNORECASE)
+    if tel_match:
+        code = tel_match.group(1).upper()
+        provided_key = tel_match.group(2).strip()
+        if not ADMIN_API_KEY or provided_key != ADMIN_API_KEY:
+            return "Unauthorized HR command: invalid admin key."
+
+        company = Company.query.filter_by(invite_code=code).first()
+        if not company:
+            return f"Company code '{code}' not found."
+
+        users = UserState.query.filter_by(company_id=company.id, is_licensed=True).all()
+        count = len(users)
+        avg_mom = round(sum(float(u.momentum_score or 0.0) for u in users) / count, 1) if count else 0.0
+        avg_conf = round(sum(float(u.confidence_index or 0.0) for u in users) / count, 1) if count else 0.0
+        awakening = sum(1 for u in users if u.current_stage == "AWAKENING")
+        regen = sum(1 for u in users if u.current_stage == "REGENERATION")
+        mastery = sum(1 for u in users if u.current_stage == "MASTERY")
+        frictions = [u.core_friction for u in users if u.core_friction][:3]
+
+        report = (
+            f"*{company.name} ({code}) — Executive Telemetry*\n"
+            f"• Active Seats: {count}/{company.max_seats}\n"
+            f"• Avg Momentum: {avg_mom}/100 | Avg Confidence: {avg_conf}/100\n"
+            f"• Stages: Awakening ({awakening}) | Regeneration ({regen}) | Mastery ({mastery})"
+        )
+        if frictions:
+            report += "\n• Top Frictions:\n  - " + "\n  - ".join(frictions)
+        return report
+
+    # Command 3: UNWHITELIST <CODE> | <ADMIN_KEY> | <PHONE>
+    unwl_match = re.match(
+        r"^\s*UNWHITELIST\s+([A-Z0-9_-]{3,40})\s*\|\s*(\S+)\s*\|\s*([+\d\s-]+)\s*$",
+        header,
+        re.IGNORECASE,
+    )
+    if unwl_match:
+        code = unwl_match.group(1).upper()
+        provided_key = unwl_match.group(2).strip()
+        target_phone = normalize_phone(unwl_match.group(3))
+        if not ADMIN_API_KEY or provided_key != ADMIN_API_KEY:
+            return "Unauthorized HR command: invalid admin key."
+
+        company = Company.query.filter_by(invite_code=code).first()
+        if not company:
+            return f"Company code '{code}' not found."
+
+        removed = SeatWhitelist.query.filter_by(
+            company_id=company.id,
+            phone_number=target_phone,
+            claimed=False,
+        ).delete()
+        db.session.commit()
+        if removed:
+            return f"Removed {target_phone} from unclaimed whitelist for {company.name} ({code})."
+        return f"No unclaimed whitelist entry found for {target_phone} under {company.name} ({code})."
+
+    return None
+
+
 def handle_join_code(state: UserState, text: str) -> str | None:
     clean = text.strip()
 
@@ -280,7 +425,7 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
 def evaluate_stage_gates(state: UserState, message_text: str) -> None:
     """
     Enforces deterministic stage gates across:
-1. AWAKENING (Scan) -> 2. REGENERATION (Build) -> 3. MASTERY (Release)
+    1. AWAKENING (Scan) -> 2. REGENERATION (Build) -> 3. MASTERY (Release)
     """
     state.checkins_count = (state.checkins_count or 0) + 1
     clean_text = (message_text or "").strip()
@@ -335,7 +480,7 @@ def home():
         "brains": "OpenAI GPT-4o-mini (Primary + Vision) -> Claude 3.5 Sonnet -> Gemini 3.8 Flash",
         "persistence": "Active",
         "stages": ["AWAKENING", "REGENERATION", "MASTERY"],
-        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, Multimodal Text/Audio/Video/Vision Enabled)"
+        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, WhatsApp HR Admin Commands & Multimodal Enabled)"
     }), 200
 
 
@@ -820,6 +965,13 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
     ai_success = False
 
     try:
+        # Gate 0: HR/Admin WhatsApp commands (WHITELIST, TELEMETRY, UNWHITELIST)
+        if incoming_type == "text":
+            hr_reply = handle_hr_whatsapp_commands(message_text)
+            if hr_reply:
+                send_whatsapp_message(sender_phone, hr_reply)
+                return
+
         user_state = get_or_create_user_state(clean_phone)
 
         # Gate 0A: Corporate seat activation code ('JOIN <CODE>') or seat release/profile reset
@@ -1060,9 +1212,9 @@ def send_whatsapp_voice_note(recipient_phone, text_message):
 def send_whatsapp_multimodal_response(recipient_phone, text_message, preference="text"):
     """
     Handles universal accessibility routing:
-- 'text': Standard WhatsApp text message.
-- 'voice': Opus/Ogg voice note (falls back to text if TTS fails).
-- 'both': Sends both the written text message and the Opus/Ogg voice note.
+    - 'text': Standard WhatsApp text message.
+    - 'voice': Opus/Ogg voice note (falls back to text if TTS fails).
+    - 'both': Sends both the written text message and the Opus/Ogg voice note.
     """
     if preference == "both":
         send_whatsapp_message(recipient_phone, text_message)
