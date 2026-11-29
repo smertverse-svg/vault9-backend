@@ -86,7 +86,7 @@ def render_worker_dashboard_card(company, user, whitelist_entry) -> str:
             width=2,
         )
         badge_logo = logo.copy().convert("RGBA")
-        badge_logo.thumbnail((badge_x2 - badge_x1 - 24, badge_y2 - badge_y1 - 24))
+        badge_logo.thumbnail((badge_x2 - badge_x1 - 12, badge_y2 - badge_y1 - 12))
         px = badge_x1 + ((badge_x2 - badge_x1) - badge_logo.width) // 2
         py = badge_y1 + ((badge_y2 - badge_y1) - badge_logo.height) // 2
         img.paste(badge_logo, (px, py), badge_logo)
