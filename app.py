@@ -876,6 +876,9 @@ def webhook():
                             _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
                             _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
 
+                            if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), us, co, wl):
+                                return jsonify({"status": "ok"}), 200
+
                             if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
                                 return jsonify({"status": "EVENT_RECEIVED"}), 200
 
@@ -1315,8 +1318,6 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
     norm_phone = normalize_phone(sender_phone)
     text_clean = (incoming_text or "").strip()
     upper_text = text_clean.upper()
-    if handle_dual_mode_commands(sender_phone, text_clean, upper_text, user, company, whitelist_entry):
-        return True
 
     # 1. Worker Escalation Command: ESCALATE <issue> or button action
     if upper_text == "BTN_ESCALATE" or upper_text.startswith("ESCALATE "):
