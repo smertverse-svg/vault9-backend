@@ -1315,6 +1315,8 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
     norm_phone = normalize_phone(sender_phone)
     text_clean = (incoming_text or "").strip()
     upper_text = text_clean.upper()
+    if handle_dual_mode_commands(sender_phone, text_clean, upper_text, user, company, whitelist_entry):
+        return True
 
     # 1. Worker Escalation Command: ESCALATE <issue> or button action
     if upper_text == "BTN_ESCALATE" or upper_text.startswith("ESCALATE "):
@@ -1710,6 +1712,106 @@ def flutterwave_payment_webhook():
         )
 
     return jsonify({"status": "ok"}), 200
+
+
+
+
+def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str, user=None, company=None, whitelist_entry=None) -> bool:
+    if upper_text in ("MODE", "MY MODE", "PERSONAL MODE", "HOSPITAL MODE", "WARD STATUS"):
+        if company:
+            dept = getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General / Ward"
+            role = getattr(whitelist_entry, "role_title", None) or getattr(user, "role_title", None) or "Staff"
+            stage = getattr(user, "current_stage", "AWAKENING")
+            send_whatsapp_message(
+                sender_phone,
+                f"*Mode: Corporate / Hospital Operations*\n"
+                f"Organization: *{company.name}*\n"
+                f"Unit / Ward: *{dept}* | Role: *{role}*\n"
+                f"Stage: *{stage}*\n\n"
+                "Commands:\n"
+                "- *WARD [Ward Name] | [Update]* — Log ward/shift telemetry\n"
+                "- *BLOCKER [STOCKOUT|EQUIPMENT|SHIFT_GAP|FLOW_DELAY] | [Details]* — Log operational blocker\n"
+                "- *DASHBOARD* — View live scorecard card",
+            )
+        else:
+            stage = getattr(user, "current_stage", "AWAKENING") if user else "AWAKENING"
+            send_whatsapp_message(
+                sender_phone,
+                f"*Mode: Personal Execution & Discipline*\n"
+                f"Stage: *{stage}*\n\n"
+                "Commands:\n"
+                "- *CHECKIN [Win / Focus / Blocker]* — Log personal execution check-in\n"
+                "- *PAY PERSONAL* — Upgrade to Personal Pro (K150/mo)\n"
+                "- *DASHBOARD* — View personal scorecard",
+            )
+        return True
+
+    if upper_text.startswith(("WARD ", "SHIFT ")):
+        payload_text = raw_text.split(None, 1)[1].strip() if len(raw_text.split(None, 1)) > 1 else ""
+        if not payload_text:
+            send_whatsapp_message(sender_phone, "Usage: *WARD Maternity | 18 admissions, 2 nurse gaps on night shift*")
+            return True
+        if "|" in payload_text:
+            ward_name, details = [part.strip() for part in payload_text.split("|", 1)]
+        else:
+            ward_name = getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General Ward"
+            details = payload_text
+        if hasattr(user, "department") and ward_name:
+            user.department = ward_name[:120]
+        if hasattr(user, "last_checkin_note"):
+            user.last_checkin_note = f"[{ward_name}] {details}"[:500]
+        if hasattr(user, "last_checkin_at"):
+            user.last_checkin_at = datetime.utcnow()
+        db.session.commit()
+        send_whatsapp_message(
+            sender_phone,
+            f"Logged *Ward / Shift Update*\n"
+            f"Ward: *{ward_name}*\n"
+            f"Summary: {details}",
+        )
+        return True
+
+    if upper_text.startswith("BLOCKER "):
+        body = raw_text.split(None, 1)[1].strip() if len(raw_text.split(None, 1)) > 1 else ""
+        if not body:
+            send_whatsapp_message(
+                sender_phone,
+                "Usage: *BLOCKER STOCKOUT | IV fluids low in Surgical Ward*\n"
+                "Categories: *STOCKOUT*, *EQUIPMENT*, *SHIFT_GAP*, *FLOW_DELAY*",
+            )
+            return True
+        if "|" in body:
+            cat_raw, desc = [p.strip() for p in body.split("|", 1)]
+            category = re.sub(r"[^A-Z0-9_]", "", cat_raw.upper()) or "GENERAL"
+        else:
+            category = "GENERAL"
+            desc = body
+        ward_name = getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General"
+        if hasattr(user, "last_blocker"):
+            user.last_blocker = f"[{category} - {ward_name}] {desc}"[:500]
+        db.session.commit()
+        send_whatsapp_message(
+            sender_phone,
+            f"Blocker Recorded (*{category}*)\n"
+            f"Ward / Unit: *{ward_name}*\n"
+            f"Issue: {desc}",
+        )
+        return True
+
+    if upper_text.startswith("CHECKIN ") and not company:
+        note = raw_text.split(None, 1)[1].strip()
+        if not note:
+            send_whatsapp_message(sender_phone, "Usage: *CHECKIN Completed 3 deep-work blocks; need earlier sleep*")
+            return True
+        if user and hasattr(user, "last_checkin_note"):
+            user.last_checkin_note = note[:500]
+        if user and hasattr(user, "last_checkin_at"):
+            user.last_checkin_at = datetime.utcnow()
+        db.session.commit()
+        send_whatsapp_message(sender_phone, f'Personal check-in saved:\n"{note}"')
+        return True
+
+    return False
 
 
 if __name__ == "__main__":
