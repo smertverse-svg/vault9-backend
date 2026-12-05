@@ -138,3 +138,24 @@ class HRDirective(db.Model):
     target_department = db.Column(db.String(120), default='ALL')
     message = db.Column(db.Text, nullable=False)
     created_at = db.Column(db.DateTime, default=db.func.now())
+
+
+class PaymentTransaction(db.Model):
+    __tablename__ = 'payment_transactions'
+
+    id = db.Column(db.Integer, primary_key=True)
+    tx_ref = db.Column(db.String(96), unique=True, nullable=False, index=True)
+    flw_tx_id = db.Column(db.String(64), nullable=True, index=True)
+    provider = db.Column(db.String(32), nullable=False, default='flutterwave')
+    plan_code = db.Column(db.String(48), nullable=False)
+    seat_qty = db.Column(db.Integer, nullable=False, default=1)
+    amount = db.Column(db.Numeric(12, 2), nullable=False)
+    currency = db.Column(db.String(8), nullable=False, default='ZMW')
+    payment_channel = db.Column(db.String(32), nullable=False, default='hosted')
+    phone_number = db.Column(db.String(32), nullable=True)
+    status = db.Column(db.String(24), nullable=False, default='PENDING', index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True, index=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True, index=True)
+    raw_payload = db.Column(db.Text, nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.now())
+    paid_at = db.Column(db.DateTime, nullable=True)

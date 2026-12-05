@@ -30,7 +30,20 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db.init_app(app)
 
 # Import models & UI/branding helpers
+import json
+from datetime import datetime
+from decimal import Decimal
+from payments import (
+    PLANS,
+    create_hosted_checkout,
+    detect_zm_network,
+    generate_tx_ref,
+    get_flw_webhook_hash,
+    initiate_zambia_momo_push,
+    verify_transaction,
+)
 from models import (
+    PaymentTransaction,
     Company,
     SeatWhitelist,
     ConversationHistory,
@@ -1499,6 +1512,204 @@ def serve_trade_kings_logo():
 def serve_dashboard_card(filename):
     safe_name = os.path.basename(filename)
     return send_from_directory(CARD_DIR, safe_name, mimetype="image/png")
+
+
+
+
+def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=None, company=None, base_url: str = "") -> bool:
+    if not (upper_text in ("UPGRADE", "PAY", "BILLING", "PLANS", "SUBSCRIBE") or upper_text.startswith(("PAY ", "UPGRADE "))):
+        return False
+
+    tokens = upper_text.split()
+    if len(tokens) == 1:
+        send_whatsapp_message(
+            sender_phone,
+            "Vault 9 Billing & Plans (ZMW — Card & Mobile Money)\n\n"
+            "1. *Personal Pro* — K150 / month\n"
+            "   Reply: *PAY PERSONAL* (Card + MoMo link)\n"
+            "   Or USSD push: *PAY PERSONAL MOMO*\n\n"
+            "2. *Enterprise / Hospital Pack* — K2,500 (+10 seats)\n"
+            "   Reply: *PAY ENTERPRISE* (Card + MoMo link)\n"
+            "   Or custom seats (K250/seat): *PAY SEATS 5*\n\n"
+            "Supports Visa, Mastercard, MTN MoMo, Airtel Money & Zamtel.",
+        )
+        return True
+
+    plan_key = tokens[1]
+    use_momo_push = "MOMO" in tokens
+    seat_qty = 1
+    if plan_key == "PERSONAL":
+        plan_cfg = PLANS["PERSONAL"]
+        seat_qty = 1
+    elif plan_key in ("ENTERPRISE", "TEAM", "HOSPITAL"):
+        plan_cfg = PLANS["ENTERPRISE"]
+        seat_qty = int(tokens[2]) if len(tokens) > 2 and tokens[2].isdigit() else plan_cfg["default_qty"]
+    elif plan_key == "SEATS":
+        plan_cfg = PLANS["ENTERPRISE"]
+        seat_qty = max(1, int(tokens[2])) if len(tokens) > 2 and tokens[2].isdigit() else 5
+    else:
+        send_whatsapp_message(
+            sender_phone,
+            "Unrecognized plan. Reply *PAY PERSONAL*, *PAY ENTERPRISE*, or *PAY SEATS 5*.",
+        )
+        return True
+
+    if plan_cfg["is_corporate"] and not company:
+        send_whatsapp_message(
+            sender_phone,
+            "No active corporate workspace is linked to your number yet. Join with your company invite code first, or reply *PAY PERSONAL*.",
+        )
+        return True
+
+    total_amount = (plan_cfg["unit_amount"] * Decimal(seat_qty)).quantize(Decimal("0.01"))
+    tx_ref = generate_tx_ref("V9")
+    customer_name = getattr(user, "full_name", None) or sender_phone
+    customer_email = getattr(user, "email", None) or f"{sender_phone}@vault9.app"
+
+    tx = PaymentTransaction(
+        tx_ref=tx_ref,
+        plan_code=plan_cfg["plan_code"],
+        seat_qty=seat_qty,
+        amount=total_amount,
+        currency="ZMW",
+        payment_channel="mobile_money_zambia" if use_momo_push else "hosted",
+        phone_number=sender_phone,
+        status="PENDING",
+        user_id=getattr(user, "id", None),
+        company_id=getattr(company, "id", None) if plan_cfg["is_corporate"] else None,
+    )
+    db.session.add(tx)
+    db.session.commit()
+
+    try:
+        if use_momo_push:
+            net = detect_zm_network(sender_phone)
+            initiate_zambia_momo_push(
+                tx_ref=tx_ref,
+                amount=total_amount,
+                phone_number=sender_phone,
+                customer_name=customer_name,
+                customer_email=customer_email,
+                network=net,
+                meta={"tx_ref": tx_ref, "plan_code": plan_cfg["plan_code"]},
+            )
+            send_whatsapp_message(
+                sender_phone,
+                f"Mobile Money prompt sent to *{sender_phone}* ({net}) for *ZMW {total_amount}* ({plan_cfg['label']}).\n"
+                f"Ref: `{tx_ref}`\n"
+                "Approve the PIN prompt on your phone—your account updates automatically once confirmed.",
+            )
+        else:
+            res = create_hosted_checkout(
+                tx_ref=tx_ref,
+                amount=total_amount,
+                customer_phone=sender_phone,
+                customer_name=customer_name,
+                customer_email=customer_email,
+                title="Vault 9 Subscription",
+                description=f"{plan_cfg['label']} ({seat_qty} seat{'s' if seat_qty != 1 else ''})",
+                redirect_url=f"{base_url.rstrip('/')}/payments/callback",
+                meta={"tx_ref": tx_ref, "plan_code": plan_cfg["plan_code"]},
+            )
+            pay_link = (res.get("data") or {}).get("link")
+            send_whatsapp_message(
+                sender_phone,
+                f"*{plan_cfg['label']}* — *ZMW {total_amount}*\n"
+                f"Ref: `{tx_ref}`\n\n"
+                f"Complete payment via Card or Mobile Money here:\n{pay_link}",
+            )
+    except Exception as pay_err:
+        tx.status = "FAILED"
+        tx.raw_payload = str(pay_err)[:2000]
+        db.session.commit()
+        send_whatsapp_message(
+            sender_phone,
+            f"Unable to start payment right now: {pay_err}",
+        )
+    return True
+
+
+@app.route("/payments/callback", methods=["GET"])
+def payment_redirect_callback():
+    status = request.args.get("status", "pending")
+    tx_ref = request.args.get("tx_ref", "")
+    return (
+        f"<h3>Vault 9 Payment ({status.upper()})</h3>"
+        f"<p>Reference: <code>{tx_ref}</code>. You may return to WhatsApp now.</p>",
+        200,
+    )
+
+
+@app.route("/webhooks/payments", methods=["POST"])
+def flutterwave_payment_webhook():
+    expected_hash = get_flw_webhook_hash()
+    incoming_hash = (request.headers.get("verif-hash") or "").strip()
+    if expected_hash and incoming_hash != expected_hash:
+        return jsonify({"status": "unauthorized"}), 401
+
+    payload = request.get_json(silent=True) or {}
+    event_data = payload.get("data") or {}
+    tx_ref = (event_data.get("tx_ref") or "").strip()
+    flw_id = event_data.get("id")
+
+    if not tx_ref or not flw_id:
+        return jsonify({"status": "ignored"}), 200
+
+    tx = PaymentTransaction.query.filter_by(tx_ref=tx_ref).first()
+    if not tx:
+        return jsonify({"status": "unknown_tx_ref"}), 200
+
+    if tx.status == "PAID":
+        return jsonify({"status": "already_processed"}), 200
+
+    try:
+        verified = verify_transaction(flw_id)
+    except Exception as err:
+        return jsonify({"status": "verify_error", "detail": str(err)}), 502
+
+    v_status = (verified.get("status") or "").lower()
+    v_currency = (verified.get("currency") or "").upper()
+    v_amount = Decimal(str(verified.get("amount") or "0"))
+
+    if v_status != "successful" or v_currency != tx.currency or v_amount < Decimal(str(tx.amount)):
+        tx.status = "FAILED"
+        tx.flw_tx_id = str(flw_id)
+        tx.raw_payload = json.dumps(verified)[:4000]
+        db.session.commit()
+        return jsonify({"status": "verification_mismatch"}), 200
+
+    tx.status = "PAID"
+    tx.flw_tx_id = str(flw_id)
+    tx.paid_at = datetime.utcnow()
+    tx.raw_payload = json.dumps(verified)[:4000]
+
+    unlock_note = ""
+    if tx.plan_code == "enterprise_seats" and tx.company_id:
+        comp = Company.query.get(tx.company_id)
+        if comp:
+            comp.max_seats = (comp.max_seats or 0) + (tx.seat_qty or 1)
+            comp.is_active = True
+            unlock_note = f"{comp.name} capacity upgraded by +{tx.seat_qty} seats (Total: {comp.max_seats} seats)."
+    elif tx.user_id:
+        usr = User.query.get(tx.user_id)
+        if usr:
+            if hasattr(usr, "is_licensed"):
+                usr.is_licensed = True
+            if hasattr(usr, "subscription_tier"):
+                usr.subscription_tier = "PRO"
+            unlock_note = "Vault 9 Personal Pro is now active on your account."
+
+    db.session.commit()
+
+    if tx.phone_number:
+        send_whatsapp_message(
+            tx.phone_number,
+            f"Payment Confirmed — *ZMW {tx.amount}*\n"
+            f"Ref: `{tx.tx_ref}`\n"
+            f"{unlock_note}",
+        )
+
+    return jsonify({"status": "ok"}), 200
 
 
 if __name__ == "__main__":
