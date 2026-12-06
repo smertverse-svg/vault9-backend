@@ -896,6 +896,9 @@ def webhook():
                             _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
                             _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
 
+        if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), _us, _co, _wl):
+            return jsonify({"status": "ok"}), 200
+
         try:
             from vault9_fsm import handle_vault9_message
             _v9_digits = "".join(ch for ch in (sender_phone or "") if ch.isdigit())
@@ -931,9 +934,6 @@ def webhook():
                 return jsonify({"status": "EVENT_RECEIVED"}), 200
         except Exception as _v9_err:
             print(f"Vault9 FSM error: {_v9_err}")
-
-        if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), _us, _co, _wl):
-            return jsonify({"status": "ok"}), 200
 
         if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
             return jsonify({"status": "EVENT_RECEIVED"}), 200
