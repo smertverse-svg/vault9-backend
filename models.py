@@ -108,6 +108,18 @@ class UserState(db.Model):
     high_momentum_streaks = db.Column(db.Integer, default=0, nullable=False)
     last_updated = db.Column(db.DateTime, default=utc_now, onupdate=utc_now)
 
+    # 9-Vault Deterministic FSM & Profile State
+    active_flow = db.Column(db.String(48), nullable=True)
+    active_step = db.Column(db.String(48), nullable=True)
+    flow_expires_at = db.Column(db.DateTime, nullable=True)
+    district = db.Column(db.String(120), nullable=True)
+    language = db.Column(db.String(24), default='EN', nullable=False)
+    plan = db.Column(db.String(32), default='TRIAL', nullable=False)
+    vision = db.Column(db.Text, nullable=True)
+    goal_2027 = db.Column(db.Text, nullable=True)
+    trial_end = db.Column(db.DateTime, nullable=True)
+    reminders_paused_until = db.Column(db.DateTime, nullable=True)
+
 
 class ConversationHistory(db.Model):
     __tablename__ = 'conversation_histories'
@@ -159,3 +171,65 @@ class PaymentTransaction(db.Model):
     raw_payload = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=db.func.now())
     paid_at = db.Column(db.DateTime, nullable=True)
+
+class VaultDailyLog(db.Model):
+    __tablename__ = 'vault_daily_logs'
+
+    id = db.Column(db.Integer, primary_key=True)
+    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=False, index=True)
+    log_date = db.Column(db.String(10), nullable=False, index=True)  # YYYY-MM-DD (Africa/Lusaka)
+    top_1 = db.Column(db.String(300), nullable=True)
+    top_2 = db.Column(db.String(300), nullable=True)
+    top_3 = db.Column(db.String(300), nullable=True)
+    done_1 = db.Column(db.Boolean, default=False, nullable=False)
+    done_2 = db.Column(db.Boolean, default=False, nullable=False)
+    done_3 = db.Column(db.Boolean, default=False, nullable=False)
+    water_ok = db.Column(db.Boolean, default=False, nullable=False)
+    walk_ok = db.Column(db.Boolean, default=False, nullable=False)
+    sleep_ok = db.Column(db.Boolean, default=False, nullable=False)
+    person_checked = db.Column(db.String(200), nullable=True)
+    learning_note = db.Column(db.Text, nullable=True)
+    evening_win = db.Column(db.Text, nullable=True)
+    work_closed = db.Column(db.Boolean, default=False, nullable=False)
+    daily_score = db.Column(db.Integer, default=0, nullable=False)
+    updated_at = db.Column(db.DateTime, default=utc_now, onupdate=utc_now)
+
+
+class VaultMoneyEntry(db.Model):
+    __tablename__ = 'vault_money_entries'
+
+    id = db.Column(db.Integer, primary_key=True)
+    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=False, index=True)
+    log_date = db.Column(db.String(10), nullable=False, index=True)
+    direction = db.Column(db.String(8), nullable=False)  # IN | OUT
+    amount_zmw = db.Column(db.Numeric(12, 2), nullable=False)
+    note = db.Column(db.String(300), nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now)
+
+
+class VaultLegacyEntry(db.Model):
+    __tablename__ = 'vault_legacy_entries'
+
+    id = db.Column(db.Integer, primary_key=True)
+    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=False, index=True)
+    week_key = db.Column(db.String(16), nullable=False, index=True)
+    reflection = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now)
+
+
+class VaultGrowReport(db.Model):
+    __tablename__ = 'vault_grow_reports'
+
+    id = db.Column(db.Integer, primary_key=True)
+    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=False, index=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True, index=True)
+    district = db.Column(db.String(120), nullable=False)
+    cooperative = db.Column(db.String(200), nullable=False)
+    activity = db.Column(db.String(300), nullable=False)
+    men_count = db.Column(db.Integer, default=0, nullable=False)
+    women_count = db.Column(db.Integer, default=0, nullable=False)
+    youth_count = db.Column(db.Integer, default=0, nullable=False)
+    photo_url = db.Column(db.String(500), nullable=True)
+    gps_coords = db.Column(db.String(120), nullable=True)
+    status = db.Column(db.String(24), default='PENDING', nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now)

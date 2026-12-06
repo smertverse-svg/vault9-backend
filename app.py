@@ -62,6 +62,16 @@ with app.app_context():
         with db.engine.begin() as conn:
             conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)"))
             conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS brand_color VARCHAR(20) DEFAULT '#C8963E'"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS active_flow VARCHAR(48)"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS active_step VARCHAR(48)"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS flow_expires_at TIMESTAMP"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS district VARCHAR(120)"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS language VARCHAR(24) DEFAULT 'EN'"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS plan VARCHAR(32) DEFAULT 'TRIAL'"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS vision TEXT"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS goal_2027 TEXT"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS trial_end TIMESTAMP"))
+            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS reminders_paused_until TIMESTAMP"))
     except Exception:
         pass
 
@@ -1814,6 +1824,19 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
 
     return False
 
+
+
+
+@app.route("/cron/vault-reminders", methods=["POST", "GET"])
+def cron_vault_reminders():
+    auth_hdr = request.headers.get("Authorization", "")
+    token_arg = request.args.get("key", "")
+    expected = ADMIN_API_KEY or os.getenv("CRON_SECRET", "")
+    if expected and token_arg != expected and auth_hdr != f"Bearer {expected}":
+        return jsonify({"error": "unauthorized"}), 401
+    from vault9_fsm import dispatch_scheduled_reminders
+    result = dispatch_scheduled_reminders(send_whatsapp_message)
+    return jsonify({"status": "ok", **result}), 200
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
