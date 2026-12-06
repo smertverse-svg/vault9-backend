@@ -3,7 +3,9 @@ import re
 import json
 import io
 import base64
+import traceback
 from datetime import datetime, timezone
+from decimal import Decimal
 from functools import wraps
 from flask import Flask, request, jsonify, send_from_directory
 from sqlalchemy import text
@@ -30,9 +32,6 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db.init_app(app)
 
 # Import models & UI/branding helpers
-import json
-from datetime import datetime
-from decimal import Decimal
 from payments import (
     PLANS,
     create_hosted_checkout,
@@ -55,6 +54,7 @@ from models import (
 )
 from branding_engine import CARD_DIR, render_worker_dashboard_card, render_hr_telemetry_card
 from whatsapp_ui import extract_incoming_text, send_whatsapp_image, send_whatsapp_buttons, send_whatsapp_list
+from vault9_fsm import handle_vault9_message, dispatch_scheduled_reminders
 
 with app.app_context():
     db.create_all()
@@ -113,17 +113,17 @@ BASE_SYSTEM_INSTRUCTION = (
 
 STAGE_DIRECTIVES = {
     "AWAKENING": (
-        " [STAGE 1: AWAKENING (SCAN) â€” GATE: Lock baseline KPI & diagnose blind spots before advancing to REGENERATION]. "
+        " [STAGE 1: AWAKENING (SCAN) — GATE: Lock baseline KPI & diagnose blind spots before advancing to REGENERATION]. "
         "Act as a forensic diagnostician. Strip illusions, expose contradictions and blind spots, "
         "and lock down a concrete, measurable KPI/target. End with one sharp diagnostic question."
     ),
     "REGENERATION": (
-        " [STAGE 2: REGENERATION (BUILD) â€” GATE: Sustain execution & confidence (>=75) across check-ins to advance to MASTERY]. "
+        " [STAGE 2: REGENERATION (BUILD) — GATE: Sustain execution & confidence (>=75) across check-ins to advance to MASTERY]. "
         "Act as a ruthless tactical execution coach. Enforce concrete time-bound commitments, reject excuses, "
         "audit follow-through against the locked KPI, and demand specific next actions."
     ),
     "MASTERY": (
-        " [STAGE 3: MASTERY (RELEASE) â€” GATE: Operate with high-leverage autonomy & scale; sustained drop (<45) triggers demotion to REGENERATION]. "
+        " [STAGE 3: MASTERY (RELEASE) — GATE: Operate with high-leverage autonomy & scale; sustained drop (<45) triggers demotion to REGENERATION]. "
         "Act as a boardroom strategist stress-testing 10x scale, systems, delegation, and second-order consequences. "
         "Challenge dependency and verify autonomous first-principles execution."
     ),
@@ -235,14 +235,6 @@ def release_corporate_seat(state: UserState) -> str:
 
 
 def handle_hr_whatsapp_commands(text: str) -> str | None:
-    """
-    Allows HR/Admins to manage company whitelists, update active employee roles/departments,
-    and check telemetry directly in WhatsApp:
-    1) WHITELIST <CODE> | <ADMIN_KEY>
-       +260970000001 - Full Name - Department - Role
-    2) TELEMETRY <CODE> | <ADMIN_KEY>
-    3) UNWHITELIST <CODE> | <ADMIN_KEY> | +260970000001
-    """
     clean = (text or "").strip()
     lines = [line.strip() for line in clean.splitlines() if line.strip()]
     if not lines:
@@ -250,7 +242,6 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
 
     header = lines[0]
 
-    # Command 1: WHITELIST <CODE> | <ADMIN_KEY>
     wl_match = re.match(r"^\s*WHITELIST\s+([A-Z0-9_-]{3,40})\s*\|\s*(\S+)\s*$", header, re.IGNORECASE)
     if wl_match:
         code = wl_match.group(1).upper()
@@ -274,7 +265,7 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         skipped = []
 
         for entry_line in lines[1:]:
-            parts = [p.strip() for p in re.split(r"\s*[-â€“â€”|]\s*", entry_line) if p.strip()]
+            parts = [p.strip() for p in re.split(r"\s*[-–—|]\s*", entry_line) if p.strip()]
             phone = normalize_phone(parts[0]) if parts else ""
             if len(re.sub(r"\D", "", phone)) < 9:
                 skipped.append(entry_line)
@@ -327,15 +318,14 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         db.session.commit()
         summary = (
             f"HR Whitelist Updated for {company.name} ({code}):\n"
-            f"â€¢ Added: {added}\n"
-            f"â€¢ Updated: {updated}"
+            f"• Added: {added}\n"
+            f"• Updated: {updated}"
         )
         if skipped:
-            summary += f"\nâ€¢ Skipped ({len(skipped)} invalid phone line(s))"
+            summary += f"\n• Skipped ({len(skipped)} invalid phone line(s))"
         summary += "\nEmployees can now message Vault 9 directly to claim or continue coaching."
         return summary
 
-    # Command 2: TELEMETRY <CODE> | <ADMIN_KEY>
     tel_match = re.match(r"^\s*TELEMETRY\s+([A-Z0-9_-]{3,40})\s*\|\s*(\S+)\s*$", header, re.IGNORECASE)
     if tel_match:
         code = tel_match.group(1).upper()
@@ -357,16 +347,15 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         frictions = [u.core_friction for u in users if u.core_friction][:3]
 
         report = (
-            f"*{company.name} ({code}) â€” Executive Telemetry*\n"
-            f"â€¢ Active Seats: {count}/{company.max_seats}\n"
-            f"â€¢ Avg Momentum: {avg_mom}/100 | Avg Confidence: {avg_conf}/100\n"
-            f"â€¢ Stages: Awakening ({awakening}) | Regeneration ({regen}) | Mastery ({mastery})"
+            f"*{company.name} ({code}) — Executive Telemetry*\n"
+            f"• Active Seats: {count}/{company.max_seats}\n"
+            f"• Avg Momentum: {avg_mom}/100 | Avg Confidence: {avg_conf}/100\n"
+            f"• Stages: Awakening ({awakening}) | Regeneration ({regen}) | Mastery ({mastery})"
         )
         if frictions:
-            report += "\nâ€¢ Top Frictions:\n  - " + "\n  - ".join(frictions)
+            report += "\n• Top Frictions:\n  - " + "\n  - ".join(frictions)
         return report
 
-    # Command 3: UNWHITELIST <CODE> | <ADMIN_KEY> | <PHONE>
     unwl_match = re.match(
         r"^\s*UNWHITELIST\s+([A-Z0-9_-]{3,40})\s*\|\s*(\S+)\s*\|\s*([+\d\s-]+)\s*$",
         header,
@@ -462,7 +451,7 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
         return release_corporate_seat(state)
 
     if state.onboarding_step == "AWAIT_ROLE_DEPT":
-        parts = [p.strip() for p in re.split(r"\s*[-â€“â€”|/,]\s*", clean) if p.strip()]
+        parts = [p.strip() for p in re.split(r"\s*[-–—|/,]\s*", clean) if p.strip()]
         if len(parts) < 2 or len(clean) > 140:
             return (
                 "Invalid format. Send your Full Name, Department, and Role separated by hyphens "
@@ -497,10 +486,6 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
 
 
 def evaluate_stage_gates(state: UserState, message_text: str) -> None:
-    """
-    Enforces deterministic stage gates across:
-    1. AWAKENING (Scan) -> 2. REGENERATION (Build) -> 3. MASTERY (Release)
-    """
     state.checkins_count = (state.checkins_count or 0) + 1
     clean_text = (message_text or "").strip()
 
@@ -845,123 +830,131 @@ def verify():
     return "Invalid verification request", 400
 
 
+def _v9_ai_helper(prompt_txt):
+    if openai_client:
+        resp = openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": prompt_txt}],
+            max_tokens=220,
+        )
+        return (resp.choices[0].message.content or "").strip()
+    return None
+
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
     body = request.get_json(silent=True)
     print("Incoming WhatsApp Payload:", body)
 
     try:
-        if body and "entry" in body:
-            for entry in body["entry"]:
-                changes = entry.get("changes", [])
-                for change in changes:
-                    value = change.get("value", {})
-                    messages = value.get("messages", [])
-                    sender_phone = None
-                    if messages:
-                        message = messages[0]
-                        sender_phone = message.get("from")
-                        msg_type = message.get("type")
-
-                        message_text = None
-                        image_data_url = None
-
-                        if msg_type == "text":
-                            message_text = message.get("text", {}).get("body")
-                        elif msg_type == "interactive":
-                            message_text = extract_incoming_text(message)
-                        elif msg_type == "audio":
-                            audio_id = message.get("audio", {}).get("id")
-                            message_text = transcribe_whatsapp_media(audio_id, default_filename="voice_note.ogg")
-                        elif msg_type == "video":
-                            video_obj = message.get("video", {})
-                            video_id = video_obj.get("id")
-                            caption = (video_obj.get("caption") or "").strip()
-                            transcript = transcribe_whatsapp_media(video_id, default_filename="video_note.mp4")
-                            message_text = f"{caption}\n{transcript}".strip() if caption else transcript
-                        elif msg_type == "image":
-                            image_obj = message.get("image", {})
-                            image_id = image_obj.get("id")
-                            caption = (image_obj.get("caption") or "").strip()
-                            image_data_url = download_whatsapp_image_data_url(image_id)
-                            message_text = (
-                                f"[Image submitted] {caption}"
-                                if caption
-                                else "[Image submitted for strategic review and execution audit]"
-                            )
-
-                        if not sender_phone:
-                            if not messages:
-                                continue
-                        if sender_phone and message_text:
-                            _norm_p = normalize_phone(sender_phone)
-                            _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).order_by(SeatWhitelist.id.desc()).first()
-                            _us = UserState.query.filter_by(phone_number=_norm_p).first()
-                            _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
-                            _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
-
-        if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), _us, _co, _wl):
-            return jsonify({"status": "ok"}), 200
-
-            print(f"Vault9 FSM error: {_v9_err}")
-
-        if sender_phone and message_text:
-            try:
-                import traceback as _v9_tb
-                from vault9_fsm import handle_vault9_message
-
-                _v9_digits = "".join(ch for ch in str(sender_phone) if ch.isdigit())
-                _v9_farmer = Farmer.query.filter_by(phone_number=str(sender_phone)).first()
-                if not _v9_farmer and _v9_digits:
-                    _v9_farmer = Farmer.query.filter_by(phone_number=_v9_digits).first()
-                if not _v9_farmer and _v9_digits:
-                    _v9_farmer = Farmer.query.filter_by(phone_number="+" + _v9_digits).first()
-                if not _v9_farmer:
-                    _v9_farmer = Farmer(
-                        phone_number=_v9_digits or str(sender_phone),
-                        full_name=(getattr(_us, "full_name", None) or "Partner")[:160],
-                        company_id=locals().get("_co_id"),
-                        account_type="corporate" if locals().get("_co_id") else "solo",
-                        onboarding_step="ACTIVE",
-                    )
-                    db.session.add(_v9_farmer)
-                    db.session.flush()
-
-                def _v9_ai_helper(prompt_txt):
-                    if openai_client:
-                        resp = openai_client.chat.completions.create(
-                            model="gpt-4o-mini",
-                            messages=[{"role": "user", "content": prompt_txt}],
-                            max_tokens=220,
-                        )
-                        return (resp.choices[0].message.content or "").strip()
-                    return None
-
-                _v9_reply = handle_vault9_message(_v9_farmer, message_text, ai_reply_fn=_v9_ai_helper)
-                if _v9_reply:
-                    send_whatsapp_message(sender_phone, _v9_reply)
-                    return jsonify({"status": "EVENT_RECEIVED"}), 200
-            except Exception as _v9_err:
-                print(f"Vault9 FSM error: {_v9_err}\n{_v9_tb.format_exc()}")
-
-        if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
+        if not body or "entry" not in body:
             return jsonify({"status": "EVENT_RECEIVED"}), 200
 
-        process_incoming_message(
-                                sender_phone,
-                                message_text,
-                                incoming_type=msg_type,
-                                image_data_url=image_data_url,
-                            )
+        for entry in body["entry"]:
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                messages = value.get("messages", [])
+                if not messages:
+                    # Status callback (sent, delivered, read) or non-message event
+                    continue
+
+                message = messages[0]
+                sender_phone = message.get("from")
+                msg_type = message.get("type")
+                if not sender_phone:
+                    continue
+
+                message_text = None
+                image_data_url = None
+
+                if msg_type == "text":
+                    message_text = message.get("text", {}).get("body")
+                elif msg_type == "interactive":
+                    message_text = extract_incoming_text(message)
+                elif msg_type == "audio":
+                    audio_id = message.get("audio", {}).get("id")
+                    message_text = transcribe_whatsapp_media(audio_id, default_filename="voice_note.ogg")
+                elif msg_type == "video":
+                    video_obj = message.get("video", {})
+                    video_id = video_obj.get("id")
+                    caption = (video_obj.get("caption") or "").strip()
+                    transcript = transcribe_whatsapp_media(video_id, default_filename="video_note.mp4")
+                    message_text = f"{caption}\n{transcript}".strip() if caption else transcript
+                elif msg_type == "image":
+                    image_obj = message.get("image", {})
+                    image_id = image_obj.get("id")
+                    caption = (image_obj.get("caption") or "").strip()
+                    image_data_url = download_whatsapp_image_data_url(image_id)
+                    message_text = (
+                        f"[Image submitted] {caption}"
+                        if caption
+                        else "[Image submitted for strategic review and execution audit]"
+                    )
+
+                if not message_text:
+                    continue
+
+                _norm_p = normalize_phone(sender_phone)
+                _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).order_by(SeatWhitelist.id.desc()).first()
+                _us = UserState.query.filter_by(phone_number=_norm_p).first()
+                _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
+                _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
+
+                # 1. Vault 9 FSM first (START, MENU, TOP3, SCORE, etc.)
+                try:
+                    _v9_farmer = (
+                        Farmer.query.filter_by(phone_number=str(sender_phone)).first()
+                        or (Farmer.query.filter_by(phone_number=_norm_p).first() if _norm_p else None)
+                        or (Farmer.query.filter_by(phone_number="+" + _norm_p).first() if _norm_p else None)
+                    )
+                    if not _v9_farmer:
+                        _v9_farmer = Farmer(
+                            phone_number=_norm_p or str(sender_phone),
+                            full_name=(getattr(_us, "full_name", None) or "Partner")[:160],
+                            company_id=_co_id,
+                            account_type="corporate" if _co_id else "solo",
+                            onboarding_step="ACTIVE",
+                        )
+                        db.session.add(_v9_farmer)
+                        db.session.flush()
+
+                    _v9_reply = handle_vault9_message(_v9_farmer, message_text, ai_reply_fn=_v9_ai_helper)
+                    if _v9_reply:
+                        send_whatsapp_message(sender_phone, _v9_reply)
+                        return jsonify({"status": "EVENT_RECEIVED"}), 200
+                except Exception as _v9_err:
+                    db.session.rollback()
+                    print(f"Vault9 FSM error: {_v9_err}\n{traceback.format_exc()}")
+
+                # 2. Dual-mode / Ward / Blocker / Check-in commands
+                upper_cmd = message_text.strip().upper()
+                if handle_dual_mode_commands(sender_phone, message_text, upper_cmd, _us, _co, _wl):
+                    return jsonify({"status": "ok"}), 200
+
+                # 3. Billing / Upgrade commands
+                if handle_whatsapp_upgrade_command(sender_phone, upper_cmd, _us, _co, _base_public_url()):
+                    return jsonify({"status": "ok"}), 200
+
+                # 4. Corporate UI / Escalation / HR commands
+                if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
+                    return jsonify({"status": "EVENT_RECEIVED"}), 200
+
+                # 5. Fallback to AI Coach pipeline
+                process_incoming_message(
+                    sender_phone,
+                    message_text,
+                    incoming_type=msg_type,
+                    image_data_url=image_data_url,
+                )
 
         return jsonify({"status": "EVENT_RECEIVED"}), 200
     except Exception as e:
-        print(f"Webhook Error: {e}")
+        db.session.rollback()
+        print(f"Webhook Error: {e}\n{traceback.format_exc()}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 
 def download_whatsapp_image_data_url(media_id):
-    """Downloads a WhatsApp image via Meta Graph API and returns a base64 data URL for multimodal vision."""
     if not media_id:
         return None
 
@@ -991,7 +984,6 @@ def download_whatsapp_image_data_url(media_id):
 
 
 def transcribe_whatsapp_media(media_id, default_filename="voice_note.ogg"):
-    """Downloads a WhatsApp audio or video file using Meta Graph API and transcribes it via OpenAI Whisper."""
     if not openai_client or not media_id:
         return "[Media message received, but transcription unavailable]"
 
@@ -1021,7 +1013,6 @@ def transcribe_whatsapp_media(media_id, default_filename="voice_note.ogg"):
 
 
 def analyze_user_telemetry(sender_phone, message_text, image_data_url=None):
-    """Scans incoming text (and optional image) to extract cognitive telemetry, confidence index, and compromised capital."""
     clean_phone = normalize_phone(sender_phone)
     state = get_or_create_user_state(clean_phone)
 
@@ -1093,7 +1084,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
     ai_success = False
 
     try:
-        # Gate 0: HR/Admin WhatsApp commands (WHITELIST, TELEMETRY, UNWHITELIST)
         if incoming_type == "text":
             hr_reply = handle_hr_whatsapp_commands(message_text)
             if hr_reply:
@@ -1102,7 +1092,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
 
         user_state = get_or_create_user_state(clean_phone)
 
-        # Gate 0.5: Corporate welcome banner on first contact from a pre-whitelisted seat
         if getattr(user_state, "_just_claimed_whitelist", False):
             if user_state.onboarding_step == "AWAIT_PRIMARY_KPI":
                 reply_text = (
@@ -1113,7 +1102,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             else:
                 reply_text = (
                     f"Welcome to {user_state.company.name} ({user_state.company.invite_code}). "
-                    f"Your seat is reservedâ€”send your Full Name, Department, and Role in one line "
+                    f"Your seat is reserved—send your Full Name, Department, and Role in one line "
                     f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager), or reply CANCEL to exit."
                 )
             db.session.add(ConversationHistory(sender_phone=clean_phone, role='user', message=message_text))
@@ -1122,7 +1111,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
             return
 
-        # Gate 0A: Corporate seat activation code ('JOIN <CODE>') or seat release/profile reset
         join_reply = handle_join_code(user_state, message_text)
         if join_reply:
             reply_text = join_reply
@@ -1132,7 +1120,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
             return
 
-        # Gate 0B: 3-step corporate onboarding (Role/Dept -> 30-day KPI)
         onboarding_reply = handle_corporate_onboarding(user_state, message_text)
         if onboarding_reply:
             reply_text = onboarding_reply
@@ -1142,7 +1129,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
             return
 
-        # Analyze telemetry & evaluate stage gates (AWAKENING -> REGENERATION -> MASTERY)
         user_state = analyze_user_telemetry(clean_phone, message_text, image_data_url=image_data_url)
         evaluate_stage_gates(user_state, message_text)
 
@@ -1190,7 +1176,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
 
         full_system_instruction = BASE_SYSTEM_INSTRUCTION + state_context
 
-        # --- ATTEMPT 1: OpenAI GPT-4o-mini (supports text + multimodal vision) ---
         if openai_client:
             try:
                 openai_messages = [{"role": "system", "content": full_system_instruction}]
@@ -1220,7 +1205,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             except Exception as openai_err:
                 print(f"OpenAI failed ({openai_err}). Routing to Claude...")
 
-        # --- ATTEMPT 2: Claude 3.5 Sonnet ---
         if not ai_success and anthropic_client:
             try:
                 anthropic_messages = []
@@ -1240,7 +1224,6 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             except Exception as claude_err:
                 print(f"Claude failed ({claude_err}). Routing to Gemini...")
 
-        # --- ATTEMPT 3: Gemini 3.8 Flash ---
         if not ai_success and GEMINI_API_KEY:
             try:
                 contents = []
@@ -1266,9 +1249,8 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
                 print(f"Gemini failed ({gemini_err}).")
 
         if not reply_text:
-            reply_text = "ðŸ§  *Vault 9 Error*: All upstream AI services are currently unavailable."
+            reply_text = "🧠 *Vault 9 Error*: All upstream AI services are currently unavailable."
 
-        # Save conversation history
         user_msg = ConversationHistory(sender_phone=clean_phone, role='user', message=message_text)
         assistant_msg = ConversationHistory(sender_phone=clean_phone, role='assistant', message=reply_text)
         db.session.add(user_msg)
@@ -1278,7 +1260,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
     except Exception as e:
         db.session.rollback()
         print(f"Server / DB Error: {e}")
-        reply_text = f"ðŸ§  *Vault 9 Error*: {str(e)}"
+        reply_text = f"🧠 *Vault 9 Error*: {str(e)}"
 
     send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
 
@@ -1301,7 +1283,6 @@ def send_whatsapp_message(recipient_phone, text_message):
 
 
 def send_whatsapp_voice_note(recipient_phone, text_message):
-    """Synthesizes Opus/Ogg speech via OpenAI TTS and sends it as a WhatsApp voice note. Returns True on success."""
     if not openai_client:
         return False
 
@@ -1358,12 +1339,6 @@ def send_whatsapp_voice_note(recipient_phone, text_message):
 
 
 def send_whatsapp_multimodal_response(recipient_phone, text_message, preference="text"):
-    """
-    Handles universal accessibility routing:
-    - 'text': Standard WhatsApp text message.
-    - 'voice': Opus/Ogg voice note (falls back to text if TTS fails).
-    - 'both': Sends both the written text message and the Opus/Ogg voice note.
-    """
     if preference == "both":
         send_whatsapp_message(recipient_phone, text_message)
         send_whatsapp_voice_note(recipient_phone, text_message)
@@ -1384,7 +1359,6 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
     text_clean = (incoming_text or "").strip()
     upper_text = text_clean.upper()
 
-    # 1. Worker Escalation Command: ESCALATE <issue> or button action
     if upper_text == "BTN_ESCALATE" or upper_text.startswith("ESCALATE "):
         if not company:
             send_whatsapp_message(sender_phone, "No active corporate seat linked to your number yet.")
@@ -1418,13 +1392,12 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         if admin_phone and admin_phone != norm_phone:
             send_whatsapp_message(
                 admin_phone,
-                f"[{company.name} â€” Blocker #{esc.id}]\n"
+                f"[{company.name} — Blocker #{esc.id}]\n"
                 f"From: {esc.reporter_name} ({esc.department} / {esc.role_title})\n"
                 f"Issue: {esc.summary}"
             )
         return True
 
-    # 2. Worker Branded Dashboard Card: DASHBOARD or MY STATUS or BTN_DASHBOARD
     if upper_text in ("DASHBOARD", "MY DASHBOARD", "MY STATUS", "BTN_DASHBOARD"):
         if user and company:
             card_file = render_worker_dashboard_card(company, user, whitelist_entry)
@@ -1434,7 +1407,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             role = getattr(whitelist_entry, "role_title", None) or getattr(user, "role_title", None) or "Team Member"
             kpi = getattr(user, "primary_kpi", None) or "Pending"
             caption = (
-                f"{company.name} â€” {emp_name}\n"
+                f"{company.name} — {emp_name}\n"
                 f"Role: {dept} / {role}\n"
                 f"Stage: {getattr(user, 'current_stage', 'AWAKENING')} | KPI: {kpi}"
             )
@@ -1451,8 +1424,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             )
             return True
 
-    # 3. HR Interactive Menu: HR or MENU
-    if upper_text in ("HR", "HR MENU", "MENU"):
+    if upper_text in ("HR", "HR MENU"):
         target_co = company or Company.query.filter_by(invite_code="TK-TEST").first()
         co_label = target_co.name if target_co else "Enterprise"
         send_whatsapp_list(
@@ -1481,7 +1453,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
                 stages[st] = stages.get(st, 0) + 1
             card_file = render_hr_telemetry_card(target_co, len(active_users), getattr(target_co, "max_seats", 10) or 10, avg_mom, avg_conf, stages, open_esc)
             card_url = f"{_base_public_url()}/cards/{card_file}"
-            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) â€” Executive Telemetry"):
+            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) — Executive Telemetry"):
                 send_whatsapp_message(sender_phone, f"{target_co.name} Active Seats: {len(active_users)}/{getattr(target_co, 'max_seats', 10) or 10} | Open Blockers: {open_esc}")
         return True
 
@@ -1492,7 +1464,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             if not items:
                 send_whatsapp_message(sender_phone, f"No open worker blockers for {target_co.name}.")
             else:
-                lines = [f"Open Blockers â€” {target_co.name}:"]
+                lines = [f"Open Blockers — {target_co.name}:"]
                 for it in items:
                     lines.append(f"#{it.id} [{it.department}] {it.reporter_name}: {it.summary}")
                 send_whatsapp_message(sender_phone, "\n".join(lines))
@@ -1505,7 +1477,6 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         )
         return True
 
-    # 4. HR Directive Broadcast: DIRECTIVE <code> | <dept or ALL> | <message>
     if upper_text.startswith("DIRECTIVE "):
         parts = [p.strip() for p in text_clean[10:].split("|", 2)]
         if len(parts) < 3:
@@ -1528,7 +1499,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             if target_phone:
                 send_whatsapp_message(
                     target_phone,
-                    f"HR DIRECTIVE â€” {target_co.name} ({dept_u}):\n{msg_body}"
+                    f"HR DIRECTIVE — {target_co.name} ({dept_u}):\n{msg_body}"
                 )
                 sent_count += 1
         send_whatsapp_message(sender_phone, f"Directive #{directive.id} logged and delivered to {sent_count} whitelisted seat(s).")
@@ -1563,7 +1534,6 @@ def admin_set_company_logo():
     }
 
 
-
 @app.route("/assets/<filename>")
 def serve_brand_asset(filename):
     safe_name = os.path.basename(filename)
@@ -1576,12 +1546,11 @@ def serve_trade_kings_logo():
     logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade_kings_logo.png")
     return send_from_directory(os.path.dirname(logo_path), os.path.basename(logo_path), mimetype="image/png")
 
+
 @app.route("/cards/<filename>")
 def serve_dashboard_card(filename):
     safe_name = os.path.basename(filename)
     return send_from_directory(CARD_DIR, safe_name, mimetype="image/png")
-
-
 
 
 def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=None, company=None, base_url: str = "") -> bool:
@@ -1592,11 +1561,11 @@ def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=Non
     if len(tokens) == 1:
         send_whatsapp_message(
             sender_phone,
-            "Vault 9 Billing & Plans (ZMW â€” Card & Mobile Money)\n\n"
-            "1. *Personal Pro* â€” K150 / month\n"
+            "Vault 9 Billing & Plans (ZMW — Card & Mobile Money)\n\n"
+            "1. *Personal Pro* — K150 / month\n"
             "   Reply: *PAY PERSONAL* (Card + MoMo link)\n"
             "   Or USSD push: *PAY PERSONAL MOMO*\n\n"
-            "2. *Enterprise / Hospital Pack* â€” K2,500 (+10 seats)\n"
+            "2. *Enterprise / Hospital Pack* — K2,500 (+10 seats)\n"
             "   Reply: *PAY ENTERPRISE* (Card + MoMo link)\n"
             "   Or custom seats (K250/seat): *PAY SEATS 5*\n\n"
             "Supports Visa, Mastercard, MTN MoMo, Airtel Money & Zamtel.",
@@ -1665,7 +1634,7 @@ def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=Non
                 sender_phone,
                 f"Mobile Money prompt sent to *{sender_phone}* ({net}) for *ZMW {total_amount}* ({plan_cfg['label']}).\n"
                 f"Ref: `{tx_ref}`\n"
-                "Approve the PIN prompt on your phoneâ€”your account updates automatically once confirmed.",
+                "Approve the PIN prompt on your phone—your account updates automatically once confirmed.",
             )
         else:
             res = create_hosted_checkout(
@@ -1682,7 +1651,7 @@ def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=Non
             pay_link = (res.get("data") or {}).get("link")
             send_whatsapp_message(
                 sender_phone,
-                f"*{plan_cfg['label']}* â€” *ZMW {total_amount}*\n"
+                f"*{plan_cfg['label']}* — *ZMW {total_amount}*\n"
                 f"Ref: `{tx_ref}`\n\n"
                 f"Complete payment via Card or Mobile Money here:\n{pay_link}",
             )
@@ -1772,14 +1741,12 @@ def flutterwave_payment_webhook():
     if tx.phone_number:
         send_whatsapp_message(
             tx.phone_number,
-            f"Payment Confirmed â€” *ZMW {tx.amount}*\n"
+            f"Payment Confirmed — *ZMW {tx.amount}*\n"
             f"Ref: `{tx.tx_ref}`\n"
             f"{unlock_note}",
         )
 
     return jsonify({"status": "ok"}), 200
-
-
 
 
 def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str, user=None, company=None, whitelist_entry=None) -> bool:
@@ -1795,9 +1762,9 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
                 f"Unit / Ward: *{dept}* | Role: *{role}*\n"
                 f"Stage: *{stage}*\n\n"
                 "Commands:\n"
-                "- *WARD [Ward Name] | [Update]* â€” Log ward/shift telemetry\n"
-                "- *BLOCKER [STOCKOUT|EQUIPMENT|SHIFT_GAP|FLOW_DELAY] | [Details]* â€” Log operational blocker\n"
-                "- *DASHBOARD* â€” View live scorecard card",
+                "- *WARD [Ward Name] | [Update]* — Log ward/shift telemetry\n"
+                "- *BLOCKER [STOCKOUT|EQUIPMENT|SHIFT_GAP|FLOW_DELAY] | [Details]* — Log operational blocker\n"
+                "- *DASHBOARD* — View live scorecard card",
             )
         else:
             stage = getattr(user, "current_stage", "AWAKENING") if user else "AWAKENING"
@@ -1806,9 +1773,9 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
                 f"*Mode: Personal Execution & Discipline*\n"
                 f"Stage: *{stage}*\n\n"
                 "Commands:\n"
-                "- *CHECKIN [Win / Focus / Blocker]* â€” Log personal execution check-in\n"
-                "- *PAY PERSONAL* â€” Upgrade to Personal Pro (K150/mo)\n"
-                "- *DASHBOARD* â€” View personal scorecard",
+                "- *CHECKIN [Win / Focus / Blocker]* — Log personal execution check-in\n"
+                "- *PAY PERSONAL* — Upgrade to Personal Pro (K150/mo)\n"
+                "- *DASHBOARD* — View personal scorecard",
             )
         return True
 
@@ -1822,11 +1789,11 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
         else:
             ward_name = getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General Ward"
             details = payload_text
-        if hasattr(user, "department") and ward_name:
+        if user and hasattr(user, "department") and ward_name:
             user.department = ward_name[:120]
-        if hasattr(user, "last_checkin_note"):
+        if user and hasattr(user, "last_checkin_note"):
             user.last_checkin_note = f"[{ward_name}] {details}"[:500]
-        if hasattr(user, "last_checkin_at"):
+        if user and hasattr(user, "last_checkin_at"):
             user.last_checkin_at = datetime.utcnow()
         db.session.commit()
         send_whatsapp_message(
@@ -1853,7 +1820,7 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
             category = "GENERAL"
             desc = body
         ward_name = getattr(whitelist_entry, "department", None) or getattr(user, "department", None) or "General"
-        if hasattr(user, "last_blocker"):
+        if user and hasattr(user, "last_blocker"):
             user.last_blocker = f"[{category} - {ward_name}] {desc}"[:500]
         db.session.commit()
         send_whatsapp_message(
@@ -1880,8 +1847,6 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
     return False
 
 
-
-
 @app.route("/cron/vault-reminders", methods=["POST", "GET"])
 def cron_vault_reminders():
     auth_hdr = request.headers.get("Authorization", "")
@@ -1889,9 +1854,9 @@ def cron_vault_reminders():
     expected = ADMIN_API_KEY or os.getenv("CRON_SECRET", "")
     if expected and token_arg != expected and auth_hdr != f"Bearer {expected}":
         return jsonify({"error": "unauthorized"}), 401
-    from vault9_fsm import dispatch_scheduled_reminders
     result = dispatch_scheduled_reminders(send_whatsapp_message)
     return jsonify({"status": "ok", **result}), 200
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
