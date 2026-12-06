@@ -309,7 +309,7 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
         _clear_flow(farmer)
         db.session.commit()
         return "Reminders paused for 7 days. Send *START* to resume."
-    if upper in ("HI", "HELLO", "HEY", "VAULT 9", "VAULT9", "START"):
+    if upper in ("HI", "HELLO", "HEY", "VAULT 9", "VAULT9", "START", "MENU"):
         if not farmer.full_name or not farmer.district or not farmer.vision:
             _set_flow(farmer, "ONBOARD", "NAME")
             db.session.commit()

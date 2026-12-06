@@ -858,14 +858,13 @@ def webhook():
                     # Status callback (sent, delivered, read) or non-message event
                     continue
 
-                message = messages[0]
+                message = messages[0] if isinstance(messages[0], dict) else {}
                 sender_phone = message.get("from")
-                msg_type = message.get("type")
-                if not sender_phone:
-                    continue
-
+                msg_type = message.get("type") or ""
                 message_text = None
                 image_data_url = None
+                if not sender_phone:
+                    continue
 
                 if msg_type == "text":
                     message_text = message.get("text", {}).get("body")
