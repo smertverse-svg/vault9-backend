@@ -857,6 +857,7 @@ def webhook():
                 for change in changes:
                     value = change.get("value", {})
                     messages = value.get("messages", [])
+                    sender_phone = None
                     if messages:
                         message = messages[0]
                         sender_phone = message.get("from")
@@ -889,6 +890,9 @@ def webhook():
                                 else "[Image submitted for strategic review and execution audit]"
                             )
 
+                        if not sender_phone:
+                            if not messages:
+                                continue
                         if sender_phone and message_text:
                             _norm_p = normalize_phone(sender_phone)
                             _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).order_by(SeatWhitelist.id.desc()).first()
