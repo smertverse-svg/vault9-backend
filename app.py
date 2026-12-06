@@ -1,4 +1,4 @@
-import os
+﻿import os
 import re
 import json
 import io
@@ -72,6 +72,16 @@ with app.app_context():
             conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS goal_2027 TEXT"))
             conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS trial_end TIMESTAMP"))
             conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS reminders_paused_until TIMESTAMP"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS active_flow VARCHAR(48)"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS active_step VARCHAR(48)"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS flow_expires_at TIMESTAMP"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS district VARCHAR(120)"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS language VARCHAR(24) DEFAULT 'EN'"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS plan VARCHAR(32) DEFAULT 'TRIAL'"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS vision TEXT"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS goal_2027 TEXT"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS trial_end TIMESTAMP"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS reminders_paused_until TIMESTAMP"))
     except Exception:
         pass
 
@@ -103,17 +113,17 @@ BASE_SYSTEM_INSTRUCTION = (
 
 STAGE_DIRECTIVES = {
     "AWAKENING": (
-        " [STAGE 1: AWAKENING (SCAN) — GATE: Lock baseline KPI & diagnose blind spots before advancing to REGENERATION]. "
+        " [STAGE 1: AWAKENING (SCAN) â€” GATE: Lock baseline KPI & diagnose blind spots before advancing to REGENERATION]. "
         "Act as a forensic diagnostician. Strip illusions, expose contradictions and blind spots, "
         "and lock down a concrete, measurable KPI/target. End with one sharp diagnostic question."
     ),
     "REGENERATION": (
-        " [STAGE 2: REGENERATION (BUILD) — GATE: Sustain execution & confidence (>=75) across check-ins to advance to MASTERY]. "
+        " [STAGE 2: REGENERATION (BUILD) â€” GATE: Sustain execution & confidence (>=75) across check-ins to advance to MASTERY]. "
         "Act as a ruthless tactical execution coach. Enforce concrete time-bound commitments, reject excuses, "
         "audit follow-through against the locked KPI, and demand specific next actions."
     ),
     "MASTERY": (
-        " [STAGE 3: MASTERY (RELEASE) — GATE: Operate with high-leverage autonomy & scale; sustained drop (<45) triggers demotion to REGENERATION]. "
+        " [STAGE 3: MASTERY (RELEASE) â€” GATE: Operate with high-leverage autonomy & scale; sustained drop (<45) triggers demotion to REGENERATION]. "
         "Act as a boardroom strategist stress-testing 10x scale, systems, delegation, and second-order consequences. "
         "Challenge dependency and verify autonomous first-principles execution."
     ),
@@ -264,7 +274,7 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         skipped = []
 
         for entry_line in lines[1:]:
-            parts = [p.strip() for p in re.split(r"\s*[-–—|]\s*", entry_line) if p.strip()]
+            parts = [p.strip() for p in re.split(r"\s*[-â€“â€”|]\s*", entry_line) if p.strip()]
             phone = normalize_phone(parts[0]) if parts else ""
             if len(re.sub(r"\D", "", phone)) < 9:
                 skipped.append(entry_line)
@@ -317,11 +327,11 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         db.session.commit()
         summary = (
             f"HR Whitelist Updated for {company.name} ({code}):\n"
-            f"• Added: {added}\n"
-            f"• Updated: {updated}"
+            f"â€¢ Added: {added}\n"
+            f"â€¢ Updated: {updated}"
         )
         if skipped:
-            summary += f"\n• Skipped ({len(skipped)} invalid phone line(s))"
+            summary += f"\nâ€¢ Skipped ({len(skipped)} invalid phone line(s))"
         summary += "\nEmployees can now message Vault 9 directly to claim or continue coaching."
         return summary
 
@@ -347,13 +357,13 @@ def handle_hr_whatsapp_commands(text: str) -> str | None:
         frictions = [u.core_friction for u in users if u.core_friction][:3]
 
         report = (
-            f"*{company.name} ({code}) — Executive Telemetry*\n"
-            f"• Active Seats: {count}/{company.max_seats}\n"
-            f"• Avg Momentum: {avg_mom}/100 | Avg Confidence: {avg_conf}/100\n"
-            f"• Stages: Awakening ({awakening}) | Regeneration ({regen}) | Mastery ({mastery})"
+            f"*{company.name} ({code}) â€” Executive Telemetry*\n"
+            f"â€¢ Active Seats: {count}/{company.max_seats}\n"
+            f"â€¢ Avg Momentum: {avg_mom}/100 | Avg Confidence: {avg_conf}/100\n"
+            f"â€¢ Stages: Awakening ({awakening}) | Regeneration ({regen}) | Mastery ({mastery})"
         )
         if frictions:
-            report += "\n• Top Frictions:\n  - " + "\n  - ".join(frictions)
+            report += "\nâ€¢ Top Frictions:\n  - " + "\n  - ".join(frictions)
         return report
 
     # Command 3: UNWHITELIST <CODE> | <ADMIN_KEY> | <PHONE>
@@ -452,7 +462,7 @@ def handle_corporate_onboarding(state: UserState, text: str) -> str | None:
         return release_corporate_seat(state)
 
     if state.onboarding_step == "AWAIT_ROLE_DEPT":
-        parts = [p.strip() for p in re.split(r"\s*[-–—|/,]\s*", clean) if p.strip()]
+        parts = [p.strip() for p in re.split(r"\s*[-â€“â€”|/,]\s*", clean) if p.strip()]
         if len(parts) < 2 or len(clean) > 140:
             return (
                 "Invalid format. Send your Full Name, Department, and Role separated by hyphens "
@@ -1058,7 +1068,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
             else:
                 reply_text = (
                     f"Welcome to {user_state.company.name} ({user_state.company.invite_code}). "
-                    f"Your seat is reserved—send your Full Name, Department, and Role in one line "
+                    f"Your seat is reservedâ€”send your Full Name, Department, and Role in one line "
                     f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager), or reply CANCEL to exit."
                 )
             db.session.add(ConversationHistory(sender_phone=clean_phone, role='user', message=message_text))
@@ -1211,7 +1221,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
                 print(f"Gemini failed ({gemini_err}).")
 
         if not reply_text:
-            reply_text = "🧠 *Vault 9 Error*: All upstream AI services are currently unavailable."
+            reply_text = "ðŸ§  *Vault 9 Error*: All upstream AI services are currently unavailable."
 
         # Save conversation history
         user_msg = ConversationHistory(sender_phone=clean_phone, role='user', message=message_text)
@@ -1223,7 +1233,7 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
     except Exception as e:
         db.session.rollback()
         print(f"Server / DB Error: {e}")
-        reply_text = f"🧠 *Vault 9 Error*: {str(e)}"
+        reply_text = f"ðŸ§  *Vault 9 Error*: {str(e)}"
 
     send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
 
@@ -1363,7 +1373,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         if admin_phone and admin_phone != norm_phone:
             send_whatsapp_message(
                 admin_phone,
-                f"[{company.name} — Blocker #{esc.id}]\n"
+                f"[{company.name} â€” Blocker #{esc.id}]\n"
                 f"From: {esc.reporter_name} ({esc.department} / {esc.role_title})\n"
                 f"Issue: {esc.summary}"
             )
@@ -1379,7 +1389,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             role = getattr(whitelist_entry, "role_title", None) or getattr(user, "role_title", None) or "Team Member"
             kpi = getattr(user, "primary_kpi", None) or "Pending"
             caption = (
-                f"{company.name} — {emp_name}\n"
+                f"{company.name} â€” {emp_name}\n"
                 f"Role: {dept} / {role}\n"
                 f"Stage: {getattr(user, 'current_stage', 'AWAKENING')} | KPI: {kpi}"
             )
@@ -1426,7 +1436,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
                 stages[st] = stages.get(st, 0) + 1
             card_file = render_hr_telemetry_card(target_co, len(active_users), getattr(target_co, "max_seats", 10) or 10, avg_mom, avg_conf, stages, open_esc)
             card_url = f"{_base_public_url()}/cards/{card_file}"
-            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) — Executive Telemetry"):
+            if not send_whatsapp_image(sender_phone, card_url, f"{target_co.name} ({target_co.invite_code}) â€” Executive Telemetry"):
                 send_whatsapp_message(sender_phone, f"{target_co.name} Active Seats: {len(active_users)}/{getattr(target_co, 'max_seats', 10) or 10} | Open Blockers: {open_esc}")
         return True
 
@@ -1437,7 +1447,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             if not items:
                 send_whatsapp_message(sender_phone, f"No open worker blockers for {target_co.name}.")
             else:
-                lines = [f"Open Blockers — {target_co.name}:"]
+                lines = [f"Open Blockers â€” {target_co.name}:"]
                 for it in items:
                     lines.append(f"#{it.id} [{it.department}] {it.reporter_name}: {it.summary}")
                 send_whatsapp_message(sender_phone, "\n".join(lines))
@@ -1473,7 +1483,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             if target_phone:
                 send_whatsapp_message(
                     target_phone,
-                    f"HR DIRECTIVE — {target_co.name} ({dept_u}):\n{msg_body}"
+                    f"HR DIRECTIVE â€” {target_co.name} ({dept_u}):\n{msg_body}"
                 )
                 sent_count += 1
         send_whatsapp_message(sender_phone, f"Directive #{directive.id} logged and delivered to {sent_count} whitelisted seat(s).")
@@ -1537,11 +1547,11 @@ def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=Non
     if len(tokens) == 1:
         send_whatsapp_message(
             sender_phone,
-            "Vault 9 Billing & Plans (ZMW — Card & Mobile Money)\n\n"
-            "1. *Personal Pro* — K150 / month\n"
+            "Vault 9 Billing & Plans (ZMW â€” Card & Mobile Money)\n\n"
+            "1. *Personal Pro* â€” K150 / month\n"
             "   Reply: *PAY PERSONAL* (Card + MoMo link)\n"
             "   Or USSD push: *PAY PERSONAL MOMO*\n\n"
-            "2. *Enterprise / Hospital Pack* — K2,500 (+10 seats)\n"
+            "2. *Enterprise / Hospital Pack* â€” K2,500 (+10 seats)\n"
             "   Reply: *PAY ENTERPRISE* (Card + MoMo link)\n"
             "   Or custom seats (K250/seat): *PAY SEATS 5*\n\n"
             "Supports Visa, Mastercard, MTN MoMo, Airtel Money & Zamtel.",
@@ -1610,7 +1620,7 @@ def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=Non
                 sender_phone,
                 f"Mobile Money prompt sent to *{sender_phone}* ({net}) for *ZMW {total_amount}* ({plan_cfg['label']}).\n"
                 f"Ref: `{tx_ref}`\n"
-                "Approve the PIN prompt on your phone—your account updates automatically once confirmed.",
+                "Approve the PIN prompt on your phoneâ€”your account updates automatically once confirmed.",
             )
         else:
             res = create_hosted_checkout(
@@ -1627,7 +1637,7 @@ def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=Non
             pay_link = (res.get("data") or {}).get("link")
             send_whatsapp_message(
                 sender_phone,
-                f"*{plan_cfg['label']}* — *ZMW {total_amount}*\n"
+                f"*{plan_cfg['label']}* â€” *ZMW {total_amount}*\n"
                 f"Ref: `{tx_ref}`\n\n"
                 f"Complete payment via Card or Mobile Money here:\n{pay_link}",
             )
@@ -1717,7 +1727,7 @@ def flutterwave_payment_webhook():
     if tx.phone_number:
         send_whatsapp_message(
             tx.phone_number,
-            f"Payment Confirmed — *ZMW {tx.amount}*\n"
+            f"Payment Confirmed â€” *ZMW {tx.amount}*\n"
             f"Ref: `{tx.tx_ref}`\n"
             f"{unlock_note}",
         )
@@ -1740,9 +1750,9 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
                 f"Unit / Ward: *{dept}* | Role: *{role}*\n"
                 f"Stage: *{stage}*\n\n"
                 "Commands:\n"
-                "- *WARD [Ward Name] | [Update]* — Log ward/shift telemetry\n"
-                "- *BLOCKER [STOCKOUT|EQUIPMENT|SHIFT_GAP|FLOW_DELAY] | [Details]* — Log operational blocker\n"
-                "- *DASHBOARD* — View live scorecard card",
+                "- *WARD [Ward Name] | [Update]* â€” Log ward/shift telemetry\n"
+                "- *BLOCKER [STOCKOUT|EQUIPMENT|SHIFT_GAP|FLOW_DELAY] | [Details]* â€” Log operational blocker\n"
+                "- *DASHBOARD* â€” View live scorecard card",
             )
         else:
             stage = getattr(user, "current_stage", "AWAKENING") if user else "AWAKENING"
@@ -1751,9 +1761,9 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
                 f"*Mode: Personal Execution & Discipline*\n"
                 f"Stage: *{stage}*\n\n"
                 "Commands:\n"
-                "- *CHECKIN [Win / Focus / Blocker]* — Log personal execution check-in\n"
-                "- *PAY PERSONAL* — Upgrade to Personal Pro (K150/mo)\n"
-                "- *DASHBOARD* — View personal scorecard",
+                "- *CHECKIN [Win / Focus / Blocker]* â€” Log personal execution check-in\n"
+                "- *PAY PERSONAL* â€” Upgrade to Personal Pro (K150/mo)\n"
+                "- *DASHBOARD* â€” View personal scorecard",
             )
         return True
 
