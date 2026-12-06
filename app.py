@@ -908,15 +908,7 @@ def webhook():
                     )
                     if not _v9_farmer:
                         _v9_farmer = Farmer(
-                                phone_number=_norm_p or str(sender_phone),
-                                onboarding_step="ACTIVE",
-                                account_type="corporate" if _co_id else "solo",
-                                company_id=_co_id,
-                                current_stage="AWAKENING",
-                            ),
-                            full_name=(getattr(_us, "full_name", None) or "Partner")[:160],
-                            company_id=_co_id,
-                            account_type="corporate" if _co_id else "solo",
+                            phone_number=_norm_p or str(sender_phone),
                             onboarding_step="ACTIVE",
                         )
                         db.session.add(_v9_farmer)
