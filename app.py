@@ -899,41 +899,46 @@ def webhook():
         if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), _us, _co, _wl):
             return jsonify({"status": "ok"}), 200
 
-        try:
-            from vault9_fsm import handle_vault9_message
-            _v9_digits = "".join(ch for ch in (sender_phone or "") if ch.isdigit())
-            _v9_farmer = Farmer.query.filter_by(phone_number=sender_phone).first()
-            if not _v9_farmer and _v9_digits:
-                _v9_farmer = Farmer.query.filter_by(phone_number=_v9_digits).first()
-            if not _v9_farmer and _v9_digits:
-                _v9_farmer = Farmer.query.filter_by(phone_number="+" + _v9_digits).first()
-            if not _v9_farmer:
-                _v9_farmer = Farmer(
-                    phone_number=_v9_digits or sender_phone,
-                    full_name=(getattr(_us, "full_name", None) or "Partner")[:160],
-                    company_id=_co_id,
-                    account_type="corporate" if _co_id else "solo",
-                    onboarding_step="ACTIVE",
-                )
-                db.session.add(_v9_farmer)
-                db.session.flush()
-
-            def _v9_ai_helper(prompt_txt):
-                if openai_client:
-                    resp = openai_client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=[{"role": "user", "content": prompt_txt}],
-                        max_tokens=220,
-                    )
-                    return (resp.choices[0].message.content or "").strip()
-                return None
-
-            _v9_reply = handle_vault9_message(_v9_farmer, message_text, ai_reply_fn=_v9_ai_helper)
-            if _v9_reply:
-                send_whatsapp_message(sender_phone, _v9_reply)
-                return jsonify({"status": "EVENT_RECEIVED"}), 200
-        except Exception as _v9_err:
             print(f"Vault9 FSM error: {_v9_err}")
+
+        if sender_phone and message_text:
+            try:
+                import traceback as _v9_tb
+                from vault9_fsm import handle_vault9_message
+
+                _v9_digits = "".join(ch for ch in str(sender_phone) if ch.isdigit())
+                _v9_farmer = Farmer.query.filter_by(phone_number=str(sender_phone)).first()
+                if not _v9_farmer and _v9_digits:
+                    _v9_farmer = Farmer.query.filter_by(phone_number=_v9_digits).first()
+                if not _v9_farmer and _v9_digits:
+                    _v9_farmer = Farmer.query.filter_by(phone_number="+" + _v9_digits).first()
+                if not _v9_farmer:
+                    _v9_farmer = Farmer(
+                        phone_number=_v9_digits or str(sender_phone),
+                        full_name=(getattr(_us, "full_name", None) or "Partner")[:160],
+                        company_id=locals().get("_co_id"),
+                        account_type="corporate" if locals().get("_co_id") else "solo",
+                        onboarding_step="ACTIVE",
+                    )
+                    db.session.add(_v9_farmer)
+                    db.session.flush()
+
+                def _v9_ai_helper(prompt_txt):
+                    if openai_client:
+                        resp = openai_client.chat.completions.create(
+                            model="gpt-4o-mini",
+                            messages=[{"role": "user", "content": prompt_txt}],
+                            max_tokens=220,
+                        )
+                        return (resp.choices[0].message.content or "").strip()
+                    return None
+
+                _v9_reply = handle_vault9_message(_v9_farmer, message_text, ai_reply_fn=_v9_ai_helper)
+                if _v9_reply:
+                    send_whatsapp_message(sender_phone, _v9_reply)
+                    return jsonify({"status": "EVENT_RECEIVED"}), 200
+            except Exception as _v9_err:
+                print(f"Vault9 FSM error: {_v9_err}\n{_v9_tb.format_exc()}")
 
         if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
             return jsonify({"status": "EVENT_RECEIVED"}), 200
