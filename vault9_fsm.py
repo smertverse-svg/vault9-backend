@@ -294,6 +294,19 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
     if not txt:
         return None
     upper = txt.upper()
+
+    if upper in ("START", "BEGIN"):
+        if hasattr(farmer, "onboarding_step") and getattr(farmer, "onboarding_step") != "ACTIVE":
+            if "_start_onboarding" in globals():
+                return _start_onboarding(farmer)
+        if "_format_menu" in globals():
+            return _format_menu(farmer)
+        return "Vault 9 active. Reply MENU to view commands or TOP3 to set your top 3 priorities."
+
+    if upper in ("MENU", "VAULT MENU", "VAULTS"):
+        if "_format_menu" in globals():
+            return _format_menu(farmer)
+        return "Vault 9 Menu:\n- TOP3: Set/view top 3 daily priorities\n- SCORE: View daily execution score\n- MENU: Show this menu"
     if upper in ("CANCEL", "EXIT", "RESET"):
         _clear_flow(farmer)
         db.session.commit()
