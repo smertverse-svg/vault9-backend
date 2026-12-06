@@ -896,39 +896,6 @@ def webhook():
                             _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
                             _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
 
-                            try:
-            from vault9_fsm import handle_vault9_message
-            _v9_farmer = Farmer.query.filter_by(phone_number=sender_phone).first()
-            if not _v9_farmer and norm_p:
-                _v9_farmer = Farmer.query.filter_by(phone_number=norm_p).first()
-            if not _v9_farmer:
-                _v9_farmer = Farmer(
-                    phone_number=norm_p or sender_phone,
-                    full_name=(getattr(_us, "full_name", None) or "Partner")[:160],
-                    company_id=_co_id,
-                    account_type="corporate" if _co_id else "solo",
-                    onboarding_step="ACTIVE",
-                )
-                db.session.add(_v9_farmer)
-                db.session.flush()
-
-            def _v9_ai_helper(prompt_txt):
-                if openai_client:
-                    resp = openai_client.chat.completions.create(
-                        model="gpt-4o-mini",
-                        messages=[{"role": "user", "content": prompt_txt}],
-                        max_tokens=220,
-                    )
-                    return (resp.choices[0].message.content or "").strip()
-                return None
-
-            _v9_reply = handle_vault9_message(_v9_farmer, message_text, ai_reply_fn=_v9_ai_helper)
-            if _v9_reply:
-                send_whatsapp_message(sender_phone, _v9_reply)
-                return jsonify({"status": "EVENT_RECEIVED"}), 200
-        except Exception as _v9_err:
-            print(f"Vault9 FSM error: {_v9_err}")
-
         try:
             from vault9_fsm import handle_vault9_message
             _v9_digits = "".join(ch for ch in (sender_phone or "") if ch.isdigit())
