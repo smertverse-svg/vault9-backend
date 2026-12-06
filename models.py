@@ -154,7 +154,7 @@ class PaymentTransaction(db.Model):
     payment_channel = db.Column(db.String(32), nullable=False, default='hosted')
     phone_number = db.Column(db.String(32), nullable=True)
     status = db.Column(db.String(24), nullable=False, default='PENDING', index=True)
-    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=True, index=True)
     company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True, index=True)
     raw_payload = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=db.func.now())

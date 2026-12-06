@@ -876,7 +876,7 @@ def webhook():
                             _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
                             _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
 
-                            if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), us, co, wl):
+                            if handle_dual_mode_commands(sender_phone, message_text, (message_text or "").strip().upper(), _us, _co, _wl):
                                 return jsonify({"status": "ok"}), 200
 
                             if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
@@ -1694,7 +1694,7 @@ def flutterwave_payment_webhook():
             comp.is_active = True
             unlock_note = f"{comp.name} capacity upgraded by +{tx.seat_qty} seats (Total: {comp.max_seats} seats)."
     elif tx.user_id:
-        usr = User.query.get(tx.user_id)
+        usr = Farmer.query.get(tx.user_id)
         if usr:
             if hasattr(usr, "is_licensed"):
                 usr.is_licensed = True
