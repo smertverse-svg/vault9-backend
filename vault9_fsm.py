@@ -18,9 +18,9 @@ def lusaka_week_key():
 
 def get_or_create_daily_log(farmer, log_date=None):
     day = log_date or lusaka_today_str()
-    row = VaultDailyLog.query.filter_by(farmer_id=farmer.id, log_date=day).first()
+    row = VaultDailyLog.query.filter_by(farmer_id=getattr(farmer, "id", None), log_date=day).first()
     if not row:
-        row = VaultDailyLog(farmer_id=farmer.id, log_date=day)
+        row = VaultDailyLog(farmer_id=getattr(farmer, "id", None), log_date=day)
         db.session.add(row)
         db.session.flush()
     return row
@@ -44,20 +44,20 @@ def compute_daily_score(log):
 
 def _set_flow(farmer, flow, step, ttl_minutes=30):
     setattr(farmer, "active_flow", flow)
-    farmer.active_step = step
-    farmer.flow_expires_at = datetime.utcnow() + timedelta(minutes=ttl_minutes) if flow else None
+    setattr(farmer, "active_step", step)
+    setattr(farmer, "flow_expires_at", datetime.utcnow() + timedelta(minutes=ttl_minutes) if flow else None)
 
 def _clear_flow(farmer):
     setattr(farmer, "active_flow", None)
-    farmer.active_step = None
-    farmer.flow_expires_at = None
+    setattr(farmer, "active_step", None)
+    setattr(farmer, "flow_expires_at", None)
 
 def _expire_if_needed(farmer):
-    if getattr(farmer, "active_flow", None) and farmer.flow_expires_at and datetime.utcnow() > farmer.flow_expires_at:
+    if getattr(farmer, "active_flow", None) and getattr(farmer, "flow_expires_at", None) and datetime.utcnow() > getattr(farmer, "flow_expires_at", None):
         _clear_flow(farmer)
 
 def _format_menu(farmer):
-    name = (farmer.full_name or "Partner").split()[0]
+    name = (getattr(farmer, "full_name", None) or "Partner").split()[0]
     return (
         f"*Vault 9 Menu* ({name})\n"
         "• *VISION* — Set 2027 vision\n"
@@ -82,7 +82,7 @@ def _format_score(farmer):
     return f"*Score ({log.log_date})*: *{score}/100* | Streak: *{streak}d* | Top3 Done: *{done_count}/3*"
 
 def _money_summary_text(farmer, day):
-    entries = VaultMoneyEntry.query.filter_by(farmer_id=farmer.id, log_date=day).order_by(VaultMoneyEntry.id.asc()).all()
+    entries = VaultMoneyEntry.query.filter_by(farmer_id=getattr(farmer, "id", None), log_date=day).order_by(VaultMoneyEntry.id.asc()).all()
     if not entries:
         return f"No money entries for *{day}*. Send `+500 sale` or `-120 seed`."
     total_in = sum((Decimal(e.amount_zmw) for e in entries if e.direction == "IN"), Decimal("0.00"))
@@ -110,47 +110,47 @@ def _parse_money_line(text):
 
 def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
     flow = getattr(farmer, "active_flow", None)
-    step = farmer.active_step
+    step = getattr(farmer, "active_step", None)
     if not flow or not step:
         return None
     if flow == "ONBOARD":
         if step == "NAME":
-            farmer.full_name = raw_text.strip()[:160]
+            setattr(farmer, "full_name", raw_text.strip()[:160])
             _set_flow(farmer, "ONBOARD", "DISTRICT")
             db.session.commit()
-            return f"Welcome, *{farmer.full_name}*. Which *district* are you in?"
+            return f"Welcome, *{getattr(farmer, "full_name", None)}*. Which *district* are you in?"
         if step == "DISTRICT":
-            farmer.district = raw_text.strip()[:120]
+            setattr(farmer, "district", raw_text.strip()[:120])
             _set_flow(farmer, "ONBOARD", "LANG")
             db.session.commit()
             return "Choose language: *EN*, *NY*, or *BM*."
         if step == "LANG":
-            farmer.language = upper_text.strip()[:24] if upper_text.strip() in ("EN", "NY", "BM") else "EN"
+            setattr(farmer, "language", upper_text.strip()[:24] if upper_text.strip() in ("EN", "NY", "BM") else "EN")
             _set_flow(farmer, "ONBOARD", "VISION")
             db.session.commit()
             return "What is your *2027 Vision* in one clear sentence?"
         if step == "VISION":
-            farmer.vision = raw_text.strip()[:1000]
-            farmer.goal_2027 = farmer.vision
-            if not farmer.trial_end:
-                farmer.trial_end = datetime.utcnow() + timedelta(days=14)
+            setattr(farmer, "vision", raw_text.strip()[:1000])
+            setattr(farmer, "goal_2027", getattr(farmer, "vision", None))
+            if not getattr(farmer, "trial_end", None):
+                setattr(farmer, "trial_end", datetime.utcnow() + timedelta(days=14))
             _clear_flow(farmer)
             db.session.commit()
-            return f"Vision saved for *{farmer.district}*: _{farmer.vision}_. Send *TOP3* to start today."
+            return f"Vision saved for *{getattr(farmer, "district", None)}*: _{getattr(farmer, "vision", None)}_. Send *TOP3* to start today."
     if flow == "VISION":
-        if step == "CONFIRM_REPLACE" and farmer.vision:
+        if step == "CONFIRM_REPLACE" and getattr(farmer, "vision", None):
             if upper_text in ("YES", "Y", "UPDATE", "REPLACE"):
                 _set_flow(farmer, "VISION", "AWAIT_TEXT")
                 db.session.commit()
                 return "Send your new *2027 Vision*:"
             _clear_flow(farmer)
             db.session.commit()
-            return f"Kept vision: _{farmer.vision}_"
-        farmer.vision = raw_text.strip()[:1000]
-        farmer.goal_2027 = farmer.vision
+            return f"Kept vision: _{getattr(farmer, "vision", None)}_"
+        setattr(farmer, "vision", raw_text.strip()[:1000])
+        setattr(farmer, "goal_2027", getattr(farmer, "vision", None))
         _clear_flow(farmer)
         db.session.commit()
-        return f"Updated vision: _{farmer.vision}_"
+        return f"Updated vision: _{getattr(farmer, "vision", None)}_"
     if flow == "TOP3":
         log = get_or_create_daily_log(farmer)
         if step == "T1":
@@ -194,7 +194,7 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
         problem = raw_text.strip()
         _clear_flow(farmer)
         if hasattr(farmer, "core_friction"):
-            farmer.core_friction = problem[:1000]
+            setattr(farmer, "core_friction", problem[:1000])
         db.session.commit()
         if callable(ai_reply_fn):
             out = ai_reply_fn(f"User is stuck on: {problem}. Give a concise 3-step unblock plan.")
@@ -243,24 +243,24 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
         m = {"1": "EN", "EN": "EN", "2": "NY", "NY": "NY", "3": "BM", "BM": "BM"}
         if upper_text.strip() not in m:
             return "Reply *1* (EN), *2* (NY), or *3* (BM)."
-        farmer.language = m[upper_text.strip()]
+        setattr(farmer, "language", m[upper_text.strip()])
         _clear_flow(farmer)
         db.session.commit()
-        return f"Language set to *{farmer.language}*."
+        return f"Language set to *{getattr(farmer, "language", None)}*."
     if flow == "GROW_REPORT":
         if step == "DISTRICT":
-            farmer.core_friction = f"GR_DIST:{raw_text.strip()[:120]}"
-            farmer.active_step = "COOP"
+            setattr(farmer, "core_friction", f"GR_DIST:{raw_text.strip()[:120]}")
+            setattr(farmer, "active_step", "COOP")
             db.session.commit()
             return "Which *cooperative* is this for?"
         if step == "COOP":
-            farmer.core_friction = (farmer.core_friction or "") + f"|GR_COOP:{raw_text.strip()[:200]}"
-            farmer.active_step = "ACTIVITY"
+            setattr(farmer, "core_friction", (getattr(farmer, "core_friction", None) or "") + f"|GR_COOP:{raw_text.strip()[:200]}")
+            setattr(farmer, "active_step", "ACTIVITY")
             db.session.commit()
             return "Describe the *activity* completed:"
         if step == "ACTIVITY":
-            farmer.core_friction = (farmer.core_friction or "") + f"|GR_ACT:{raw_text.strip()[:300]}"
-            farmer.active_step = "COUNTS"
+            setattr(farmer, "core_friction", (getattr(farmer, "core_friction", None) or "") + f"|GR_ACT:{raw_text.strip()[:300]}")
+            setattr(farmer, "active_step", "COUNTS")
             db.session.commit()
             return "Enter counts as `Men, Women, Youth` (e.g. `10, 15, 5`):"
         if step == "COUNTS":
@@ -268,11 +268,11 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
             men = parts[0] if len(parts) > 0 else 0
             women = parts[1] if len(parts) > 1 else 0
             youth = parts[2] if len(parts) > 2 else 0
-            meta = dict(seg.split(":", 1) for seg in (farmer.core_friction or "").split("|") if ":" in seg)
+            meta = dict(seg.split(":", 1) for seg in (getattr(farmer, "core_friction", None) or "").split("|") if ":" in seg)
             rep = VaultGrowReport(
-                farmer_id=farmer.id,
+                farmer_id=getattr(farmer, "id", None),
                 company_id=getattr(farmer, "company_id", None),
-                district=meta.get("GR_DIST") or (farmer.district or "Lusaka"),
+                district=meta.get("GR_DIST") or (getattr(farmer, "district", None) or "Lusaka"),
                 cooperative=meta.get("GR_COOP") or "Coop",
                 activity=meta.get("GR_ACT") or "Activity",
                 men_count=men,
@@ -318,16 +318,16 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
     if upper in ("HELP", "?"):
         return "Commands: `HI`, `START`, `VISION`, `TOP3`, `WORK`, `DONE`, `STUCK`, `+500 sale`, `MONEY`, `REPORT`, `HEALTH`, `WALK DONE`, `PEOPLE`, `LEARN`, `WIN: <note>`, `CLOSE`, `SCORE`, `GROW REPORT`, `TEAM SCORE`, `LANGUAGE`, `PAY`, `STOP`"
     if upper in ("STOP", "PAUSE"):
-        farmer.reminders_paused_until = datetime.utcnow() + timedelta(days=7)
+        setattr(farmer, "reminders_paused_until", datetime.utcnow() + timedelta(days=7))
         _clear_flow(farmer)
         db.session.commit()
         return "Reminders paused for 7 days. Send *START* to resume."
     if upper in ("HI", "HELLO", "HEY", "VAULT 9", "VAULT9", "START", "MENU"):
-        if not farmer.full_name or not farmer.district or not farmer.vision:
+        if not getattr(farmer, "full_name", None) or not getattr(farmer, "district", None) or not getattr(farmer, "vision", None):
             _set_flow(farmer, "ONBOARD", "NAME")
             db.session.commit()
             return "Welcome to *Vault 9*. What is your *full name*?"
-        farmer.reminders_paused_until = None
+        setattr(farmer, "reminders_paused_until", None)
         _clear_flow(farmer)
         db.session.commit()
         return _format_menu(farmer)
@@ -335,7 +335,7 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
     if pm:
         direction, amt, note = pm
         day = lusaka_today_str()
-        db.session.add(VaultMoneyEntry(farmer_id=farmer.id, log_date=day, direction=direction, amount_zmw=amt, note=note))
+        db.session.add(VaultMoneyEntry(farmer_id=getattr(farmer, "id", None), log_date=day, direction=direction, amount_zmw=amt, note=note))
         log = get_or_create_daily_log(farmer, day)
         compute_daily_score(log)
         db.session.commit()
@@ -347,14 +347,14 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
     if upper == "VISION" or upper.startswith("VISION "):
         tail = txt[6:].strip() if upper.startswith("VISION ") else ""
         if tail:
-            farmer.vision = tail[:1000]
-            farmer.goal_2027 = farmer.vision
+            setattr(farmer, "vision", tail[:1000])
+            setattr(farmer, "goal_2027", getattr(farmer, "vision", None))
             db.session.commit()
-            return f"Vision saved: _{farmer.vision}_"
-        if farmer.vision:
+            return f"Vision saved: _{getattr(farmer, "vision", None)}_"
+        if getattr(farmer, "vision", None):
             _set_flow(farmer, "VISION", "CONFIRM_REPLACE")
             db.session.commit()
-            return f"Current Vision: _{farmer.vision}_\nReply *YES* to update or *NO* to keep."
+            return f"Current Vision: _{getattr(farmer, "vision", None)}_\nReply *YES* to update or *NO* to keep."
         _set_flow(farmer, "VISION", "AWAIT_TEXT")
         db.session.commit()
         return "What is your *2027 Vision* in one clear sentence?"
@@ -373,7 +373,7 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
         tail = txt[5:].strip() if upper.startswith("STUCK ") else ""
         if tail:
             if hasattr(farmer, "core_friction"):
-                farmer.core_friction = tail[:1000]
+                setattr(farmer, "core_friction", tail[:1000])
                 db.session.commit()
             if callable(ai_reply_fn):
                 out = ai_reply_fn(f"User is stuck on: {tail}. Give a concise 3-step unblock plan.")
@@ -446,7 +446,7 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
     if upper.startswith("LEGACY ") or upper.startswith("LEGACY:"):
         ref = txt.split(":", 1)[1].strip() if ":" in txt else txt[6:].strip()
         if ref:
-            db.session.add(VaultLegacyEntry(farmer_id=farmer.id, week_key=lusaka_week_key(), reflection=ref[:2000]))
+            db.session.add(VaultLegacyEntry(farmer_id=getattr(farmer, "id", None), week_key=lusaka_week_key(), reflection=ref[:2000]))
             db.session.commit()
             return "Legacy reflection saved."
     return None
