@@ -43,17 +43,17 @@ def compute_daily_score(log):
     return log.daily_score
 
 def _set_flow(farmer, flow, step, ttl_minutes=30):
-    farmer.active_flow = flow
+    setattr(farmer, "active_flow", flow)
     farmer.active_step = step
     farmer.flow_expires_at = datetime.utcnow() + timedelta(minutes=ttl_minutes) if flow else None
 
 def _clear_flow(farmer):
-    farmer.active_flow = None
+    setattr(farmer, "active_flow", None)
     farmer.active_step = None
     farmer.flow_expires_at = None
 
 def _expire_if_needed(farmer):
-    if farmer.active_flow and farmer.flow_expires_at and datetime.utcnow() > farmer.flow_expires_at:
+    if getattr(farmer, "active_flow", None) and farmer.flow_expires_at and datetime.utcnow() > farmer.flow_expires_at:
         _clear_flow(farmer)
 
 def _format_menu(farmer):
@@ -109,7 +109,7 @@ def _parse_money_line(text):
     return ("IN" if sign == "+" else "OUT"), amt, (note or "").strip()[:300]
 
 def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
-    flow = farmer.active_flow
+    flow = getattr(farmer, "active_flow", None)
     step = farmer.active_step
     if not flow or not step:
         return None
