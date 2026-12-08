@@ -57,7 +57,7 @@ def _expire_if_needed(farmer):
         _clear_flow(farmer)
 
 def _format_menu(farmer):
-    name = (getattr(farmer, "full_name", None) or "Partner").split()[0]
+    name = (getattr(farmer, 'full_name', None) or "Partner").split()[0]
     return (
         f"*Vault 9 Menu* ({name})\n"
         "• *VISION* — Set 2027 vision\n"
@@ -118,7 +118,7 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
             setattr(farmer, "full_name", raw_text.strip()[:160])
             _set_flow(farmer, "ONBOARD", "DISTRICT")
             db.session.commit()
-            return f"Welcome, *{getattr(farmer, "full_name", None)}*. Which *district* are you in?"
+            return f"Welcome, *{getattr(farmer, 'full_name', None)}*. Which *district* are you in?"
         if step == "DISTRICT":
             setattr(farmer, "district", raw_text.strip()[:120])
             _set_flow(farmer, "ONBOARD", "LANG")
@@ -323,7 +323,7 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
         db.session.commit()
         return "Reminders paused for 7 days. Send *START* to resume."
     if upper in ("HI", "HELLO", "HEY", "VAULT 9", "VAULT9", "START", "MENU"):
-        if not getattr(farmer, "full_name", None) or not getattr(farmer, "district", None) or not getattr(farmer, "vision", None):
+        if not getattr(farmer, 'full_name', None) or not getattr(farmer, "district", None) or not getattr(farmer, "vision", None):
             _set_flow(farmer, "ONBOARD", "NAME")
             db.session.commit()
             return "Welcome to *Vault 9*. What is your *full name*?"
