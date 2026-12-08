@@ -18,6 +18,8 @@ class Company(db.Model):
     max_seats = db.Column(db.Integer, default=50, nullable=False)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
     expires_at = db.Column(db.DateTime, nullable=True)
+    logo_url = db.Column(db.String(500), nullable=True)
+    brand_color = db.Column(db.String(20), default='#C8963E', nullable=True)
     created_at = db.Column(db.DateTime, default=utc_now)
 
     users = db.relationship('UserState', backref='company', lazy=True)
@@ -59,6 +61,18 @@ class Farmer(db.Model):
     location = db.Column(db.String(100), nullable=True)
     created_at = db.Column(db.DateTime, default=utc_now)
 
+    # 9-Vault Deterministic FSM & Profile State
+    active_flow = db.Column(db.String(48), nullable=True)
+    active_step = db.Column(db.String(48), nullable=True)
+    flow_expires_at = db.Column(db.DateTime, nullable=True)
+    district = db.Column(db.String(120), nullable=True)
+    language = db.Column(db.String(24), default='EN', nullable=False)
+    plan = db.Column(db.String(32), default='TRIAL', nullable=False)
+    vision = db.Column(db.Text, nullable=True)
+    goal_2027 = db.Column(db.Text, nullable=True)
+    trial_end = db.Column(db.DateTime, nullable=True)
+    reminders_paused_until = db.Column(db.DateTime, nullable=True)
+
     audits = db.relationship('AuditSubmission', backref='farmer', lazy=True)
 
 
@@ -66,12 +80,17 @@ class AuditSubmission(db.Model):
     __tablename__ = 'audit_submissions'
 
     id = db.Column(db.Integer, primary_key=True)
-    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=False)
-    raw_payload = db.Column(db.JSON, nullable=False)
-    message_type = db.Column(db.String(30), nullable=False)
+    farmer_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=True, index=True)
+    submitter_phone = db.Column(db.String(32), nullable=True, index=True)
+    sector = db.Column(db.String(64), default='GENERAL', nullable=True, index=True)
+    department = db.Column(db.String(120), nullable=True, index=True)
+    title = db.Column(db.String(200), nullable=True)
+    details = db.Column(db.Text, nullable=True)
+    raw_payload = db.Column(db.JSON, nullable=True)
+    message_type = db.Column(db.String(30), default='text', nullable=False)
     content = db.Column(db.Text, nullable=True)
-    status = db.Column(db.String(20), default='PENDING')
-    created_at = db.Column(db.DateTime, default=utc_now)
+    status = db.Column(db.String(20), default='PENDING', nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now, index=True)
 
 
 class UserState(db.Model):
@@ -80,10 +99,10 @@ class UserState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     phone_number = db.Column(db.String(32), unique=True, nullable=False, index=True)
 
-    # Corporate licensing & employee identity
+    # Licensing, sector & role identity ('solo' | 'corporate' | 'parliament_mp' | sector)
     company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True, index=True)
     is_licensed = db.Column(db.Boolean, default=True, nullable=False)
-    account_type = db.Column(db.String(24), default='solo', nullable=False)  # 'solo' | 'corporate'
+    account_type = db.Column(db.String(32), default='solo', nullable=False)
     full_name = db.Column(db.String(160), nullable=True)
     department = db.Column(db.String(120), nullable=True)
     role_title = db.Column(db.String(120), nullable=True)
@@ -106,6 +125,9 @@ class UserState(db.Model):
     compromised_capital = db.Column(db.String(50), default='Financial')  # Tracks 9 Capitals / 7 Pillars under threat
     checkins_count = db.Column(db.Integer, default=0, nullable=False)
     high_momentum_streaks = db.Column(db.Integer, default=0, nullable=False)
+    last_checkin_note = db.Column(db.String(500), nullable=True)
+    last_checkin_at = db.Column(db.DateTime, nullable=True)
+    last_blocker = db.Column(db.String(500), nullable=True)
     last_updated = db.Column(db.DateTime, default=utc_now, onupdate=utc_now)
 
     # 9-Vault Deterministic FSM & Profile State
@@ -130,26 +152,48 @@ class ConversationHistory(db.Model):
     message = db.Column(db.Text, nullable=False)
     created_at = db.Column(db.DateTime, default=utc_now, index=True)
 
+
 class CorporateEscalation(db.Model):
     __tablename__ = 'corporate_escalations'
+
     id = db.Column(db.Integer, primary_key=True)
-    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False, index=True)
     reporter_phone = db.Column(db.String(30), nullable=False)
     reporter_name = db.Column(db.String(120), nullable=True)
     department = db.Column(db.String(120), nullable=True)
     role_title = db.Column(db.String(120), nullable=True)
     summary = db.Column(db.Text, nullable=False)
-    status = db.Column(db.String(30), default='OPEN')
-    created_at = db.Column(db.DateTime, default=db.func.now())
+    status = db.Column(db.String(30), default='OPEN', nullable=False)  # OPEN | IN_PROGRESS | RESOLVED
+    resolution_note = db.Column(db.Text, nullable=True)
+    resolved_by = db.Column(db.String(120), nullable=True)
+    resolved_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=utc_now)
+
+
+class OffboardingHandover(db.Model):
+    __tablename__ = 'offboarding_handovers'
+
+    id = db.Column(db.Integer, primary_key=True)
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False, index=True)
+    employee_phone = db.Column(db.String(32), nullable=False, index=True)
+    employee_name = db.Column(db.String(160), nullable=True)
+    department = db.Column(db.String(120), nullable=True)
+    role_title = db.Column(db.String(120), nullable=True)
+    successor_name = db.Column(db.String(160), nullable=True)
+    handover_summary = db.Column(db.Text, nullable=False)
+    pending_items = db.Column(db.Text, nullable=True)
+    seat_released = db.Column(db.Boolean, default=True, nullable=False)
+    created_at = db.Column(db.DateTime, default=utc_now)
 
 
 class HRDirective(db.Model):
     __tablename__ = 'hr_directives'
+
     id = db.Column(db.Integer, primary_key=True)
-    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False)
-    target_department = db.Column(db.String(120), default='ALL')
+    company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=False, index=True)
+    target_department = db.Column(db.String(120), default='ALL', nullable=False)
     message = db.Column(db.Text, nullable=False)
-    created_at = db.Column(db.DateTime, default=db.func.now())
+    created_at = db.Column(db.DateTime, default=utc_now)
 
 
 class PaymentTransaction(db.Model):
@@ -169,8 +213,9 @@ class PaymentTransaction(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('farmers.id'), nullable=True, index=True)
     company_id = db.Column(db.Integer, db.ForeignKey('companies.id'), nullable=True, index=True)
     raw_payload = db.Column(db.Text, nullable=True)
-    created_at = db.Column(db.DateTime, default=db.func.now())
+    created_at = db.Column(db.DateTime, default=utc_now)
     paid_at = db.Column(db.DateTime, nullable=True)
+
 
 class VaultDailyLog(db.Model):
     __tablename__ = 'vault_daily_logs'

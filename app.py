@@ -20,14 +20,14 @@ from database import db
 app = Flask(__name__)
 
 # Database configuration (supports DATABASE_URI or DATABASE_URL, SQLite or PostgreSQL)
-raw_db_url = os.getenv('DATABASE_URI') or os.getenv('DATABASE_URL') or 'sqlite:///vault9.db'
-if raw_db_url.startswith('postgres://'):
-    raw_db_url = raw_db_url.replace('postgres://', 'postgresql+psycopg2://', 1)
-elif raw_db_url.startswith('postgresql://'):
-    raw_db_url = raw_db_url.replace('postgresql://', 'postgresql+psycopg2://', 1)
+raw_db_url = os.getenv("DATABASE_URI") or os.getenv("DATABASE_URL") or "sqlite:///vault9.db"
+if raw_db_url.startswith("postgres://"):
+    raw_db_url = raw_db_url.replace("postgres://", "postgresql+psycopg2://", 1)
+elif raw_db_url.startswith("postgresql://"):
+    raw_db_url = raw_db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
-app.config['SQLALCHEMY_DATABASE_URI'] = raw_db_url
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+app.config["SQLALCHEMY_DATABASE_URI"] = raw_db_url
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 
 db.init_app(app)
 
@@ -50,11 +50,21 @@ from models import (
     Farmer,
     AuditSubmission,
     CorporateEscalation,
+    OffboardingHandover,
     HRDirective,
 )
 from branding_engine import CARD_DIR, render_worker_dashboard_card, render_hr_telemetry_card
 from whatsapp_ui import extract_incoming_text, send_whatsapp_image, send_whatsapp_buttons, send_whatsapp_list
 from vault9_fsm import handle_vault9_message, dispatch_scheduled_reminders
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# ---------------------------------------------------------------------------
+# Database Schema & Startup Migrations
+# ---------------------------------------------------------------------------
 
 with app.app_context():
     db.create_all()
@@ -62,36 +72,43 @@ with app.app_context():
         with db.engine.begin() as conn:
             conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS logo_url VARCHAR(500)"))
             conn.execute(text("ALTER TABLE companies ADD COLUMN IF NOT EXISTS brand_color VARCHAR(20) DEFAULT '#C8963E'"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS active_flow VARCHAR(48)"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS active_step VARCHAR(48)"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS flow_expires_at TIMESTAMP"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS district VARCHAR(120)"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS language VARCHAR(24) DEFAULT 'EN'"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS plan VARCHAR(32) DEFAULT 'TRIAL'"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS vision TEXT"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS goal_2027 TEXT"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS trial_end TIMESTAMP"))
-            conn.execute(text("ALTER TABLE farmers ADD COLUMN IF NOT EXISTS reminders_paused_until TIMESTAMP"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS active_flow VARCHAR(48)"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS active_step VARCHAR(48)"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS flow_expires_at TIMESTAMP"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS district VARCHAR(120)"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS language VARCHAR(24) DEFAULT 'EN'"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS plan VARCHAR(32) DEFAULT 'TRIAL'"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS vision TEXT"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS goal_2027 TEXT"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS trial_end TIMESTAMP"))
-            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS reminders_paused_until TIMESTAMP"))
+            conn.execute(text("ALTER TABLE audit_submissions ALTER COLUMN farmer_id DROP NOT NULL"))
+            conn.execute(text("ALTER TABLE audit_submissions ALTER COLUMN raw_payload DROP NOT NULL"))
+            conn.execute(text("ALTER TABLE audit_submissions ADD COLUMN IF NOT EXISTS submitter_phone VARCHAR(32)"))
+            conn.execute(text("ALTER TABLE audit_submissions ADD COLUMN IF NOT EXISTS sector VARCHAR(64) DEFAULT 'GENERAL'"))
+            conn.execute(text("ALTER TABLE audit_submissions ADD COLUMN IF NOT EXISTS department VARCHAR(120)"))
+            conn.execute(text("ALTER TABLE audit_submissions ADD COLUMN IF NOT EXISTS title VARCHAR(200)"))
+            conn.execute(text("ALTER TABLE audit_submissions ADD COLUMN IF NOT EXISTS details TEXT"))
+            conn.execute(text("ALTER TABLE corporate_escalations ADD COLUMN IF NOT EXISTS resolution_note TEXT"))
+            conn.execute(text("ALTER TABLE corporate_escalations ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(120)"))
+            conn.execute(text("ALTER TABLE corporate_escalations ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS last_checkin_note VARCHAR(500)"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS last_checkin_at TIMESTAMP"))
+            conn.execute(text("ALTER TABLE user_states ADD COLUMN IF NOT EXISTS last_blocker VARCHAR(500)"))
+            for tbl in ("farmers", "user_states"):
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS active_flow VARCHAR(48)"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS active_step VARCHAR(48)"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS flow_expires_at TIMESTAMP"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS district VARCHAR(120)"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS language VARCHAR(24) DEFAULT 'EN'"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS plan VARCHAR(32) DEFAULT 'TRIAL'"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS vision TEXT"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS goal_2027 TEXT"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS trial_end TIMESTAMP"))
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS reminders_paused_until TIMESTAMP"))
     except Exception:
         pass
 
-# Meta & WhatsApp Configuration
+
+# ---------------------------------------------------------------------------
+# Configuration & AI Clients
+# ---------------------------------------------------------------------------
+
 VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "vault9_secure_verify_token")
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "YOUR_META_PERMANENT_TOKEN")
 PHONE_NUMBER_ID = os.getenv("PHONE_NUMBER_ID", "1502060209648250")
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")
 
-# AI API Keys & Clients
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
@@ -100,10 +117,13 @@ openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY) if ANTHROPIC_API_KEY else None
 
 BASE_SYSTEM_INSTRUCTION = (
-    "You are Vault 9 (Bridge Muunganisha), a ruthless, high-level cognitive coach and strategic execution engine. "
-    "Your job is to challenge assumptions, stress-test ideas across the 7 Pillars of Society "
+    "You are Vault 9 (Bridge Muunganisha), a ruthless, high-level cognitive coach and strategic execution engine "
+    "operating in Zambia and globally. Your job is to challenge assumptions, stress-test ideas across the 7 Pillars of Society "
     "and 9 Capitals of Wealth (Financial, Intellectual, Social, Spiritual, Physical, Emotional, Cultural, Experiential, Reputation), "
     "and demand bulletproof thinking. "
+    "ACCESSIBILITY & INCLUSION: Adapt register seamlessly—from grassroots/uneducated or practical Zambian citizens "
+    "(clear, grounded, plain language with practical daily steps) to students, teachers, head teachers, university scholars, "
+    "SMEs, entrepreneurs, lawyers, retail/mall operators, ministry auditors, and Members of Parliament. "
     "CONFIDENCE & SELF-EXECUTION PROTOCOL: Never validate hesitation, passive framing ('I'll try', 'maybe', 'hoping to'), or self-doubt. "
     "When a user exhibits low confidence or hesitation (via text, transcribed voice/video notes, or submitted images), intercept immediately, "
     "strip away excuses, and demand concrete execution windows and uncompromising mental authority. "
@@ -134,6 +154,23 @@ CANCEL_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+MINISTRY_DEPARTMENTS = {
+    "FINANCE": "Ministry of Finance & National Planning — Budget Execution, Procurement Compliance & Public Debt/Grants",
+    "HEALTH": "Ministry of Health — Medical Supply Chain, Facility Readiness, Payroll & Grant Utilization",
+    "EDUCATION": "Ministry of Education — School Grants, Infrastructure, Teacher Deployment & Examination Standards",
+    "AGRICULTURE": "Ministry of Agriculture — FISP/Input Distribution, Extension Services, Storage & Market Offtake",
+    "LOCAL_GOV": "Ministry of Local Government & Rural Development — CDF Projects, Council Audits & Municipal Service Delivery",
+    "HOME_AFFAIRS": "Ministry of Home Affairs & Internal Security — Licensing, Immigration/Registry Controls & Asset Custody",
+    "INFRASTRUCTURE": "Ministry of Infrastructure, Housing & Urban Development — Road/Building Contracts, Milestones & Variations",
+    "COMMERCE": "Ministry of Commerce, Trade & Industry — SME Support, Standards, Trade Facilitation & Licensing",
+    "ENERGY": "Ministry of Energy — Fuel/Power Supply Reliability, Tariff/Subsidy Controls & Project Commissioning",
+    "JUSTICE": "Ministry of Justice — Statutory Compliance, Case/Contract Turnaround & Legal Risk Controls",
+}
+
+
+# ---------------------------------------------------------------------------
+# Auth & Phone/State Helpers
+# ---------------------------------------------------------------------------
 
 def require_admin(fn):
     @wraps(fn)
@@ -147,6 +184,15 @@ def require_admin(fn):
 
 def normalize_phone(phone: str) -> str:
     return re.sub(r"\D", "", str(phone or "")).strip()
+
+
+def _base_public_url() -> str:
+    explicit = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "https://vault9.org").strip()
+    return explicit.rstrip("/")
+
+
+def state_name_present(val: str | None) -> bool:
+    return bool((val or "").strip())
 
 
 def get_or_create_user_state(phone_number: str) -> UserState:
@@ -171,7 +217,7 @@ def get_or_create_user_state(phone_number: str) -> UserState:
                 state.department = whitelist.department
             if whitelist.role_title:
                 state.role_title = whitelist.role_title
-            state.onboarding_step = "AWAIT_PRIMARY_KPI" if state.full_name else "AWAIT_ROLE_DEPT"
+            state.onboarding_step = "AWAIT_PRIMARY_KPI" if state_name_present(state.full_name) else "AWAIT_ROLE_DEPT"
             state.current_stage = "AWAKENING"
             state.scan_step = 1
             state.scan_completed = False
@@ -189,7 +235,7 @@ def get_or_create_user_state(phone_number: str) -> UserState:
             full_name=whitelist.full_name,
             department=whitelist.department,
             role_title=whitelist.role_title,
-            onboarding_step="AWAIT_PRIMARY_KPI" if whitelist.full_name else "AWAIT_ROLE_DEPT",
+            onboarding_step="AWAIT_PRIMARY_KPI" if state_name_present(whitelist.full_name) else "AWAIT_ROLE_DEPT",
             current_stage="AWAKENING",
             scan_step=1,
             scan_completed=False,
@@ -233,6 +279,364 @@ def release_corporate_seat(state: UserState) -> str:
     db.session.commit()
     return f"Corporate seat for {company_name} released. You are back in standard Vault 9 mode."
 
+
+# ---------------------------------------------------------------------------
+# Zambian Sectors, Education, Ministry Auditing, Parliament & Citizen Module
+# ---------------------------------------------------------------------------
+
+def _log_sector_record(
+    sender_phone: str,
+    sector_code: str,
+    title: str,
+    details: str,
+    department: str | None = None,
+    farmer_id: int | None = None,
+) -> AuditSubmission:
+    norm_p = normalize_phone(sender_phone)
+    sub = AuditSubmission(
+        farmer_id=farmer_id,
+        submitter_phone=norm_p,
+        sector=(sector_code or "GENERAL")[:64],
+        department=(department or sector_code or "GENERAL")[:120],
+        title=(title or "Entry")[:200],
+        details=(details or "")[:2000],
+        raw_payload={"sector": sector_code, "department": department, "title": title, "details": details},
+        message_type="text",
+        content=(details or title or "")[:2000],
+        status="LOGGED",
+    )
+    db.session.add(sub)
+    db.session.commit()
+    return sub
+
+
+def handle_sector_and_parliament_commands(
+    sender_phone: str,
+    raw_text: str,
+    upper_text: str,
+    user: UserState | None = None,
+    company: Company | None = None,
+    whitelist_entry: SeatWhitelist | None = None,
+) -> bool:
+    text_clean = (raw_text or "").strip()
+    parts_ws = text_clean.split(None, 1)
+    payload = parts_ws[1].strip() if len(parts_ws) > 1 else ""
+
+    if upper_text in ("SECTORS", "ZAMBIA HUB", "VAULT SECTORS"):
+        send_whatsapp_message(
+            sender_phone,
+            "*Vault 9 — Zambia Sectors & Institutions Hub*\n\n"
+            "• *EDUCATION*: `STUDENT`, `TEACHER`, `HEADTEACHER`, `UNIVERSITY`, `GOVSCHOOL`, `PRIVATESCHOOL`\n"
+            "• *MINISTRY AUDITS*: `MINISTRYAUDIT [DEPT] | [Finding/Audit Scope]` (or `MINISTRYAUDIT DEPTS`)\n"
+            "• *PARLIAMENT & MPs*: `PARLIAMENT [Bill/Hansard/Constituency]` | `ONBOARD MP [Name] | [Constituency] | [Party/Committee]`\n"
+            "• *BUSINESS & RETAIL*: `SME [Idea/Challenge]` | `ENTREPRENEUR [Venture]` | `MALL [Mall/Tenant/Footfall]`\n"
+            "• *LEGAL*: `LAW [Matter/Brief/Compliance]`\n"
+            "• *CITIZENS (ALL LEVELS)*: `CITIZEN [Your daily problem in English, Nyanja, or Bemba]`",
+        )
+        return True
+
+    edu_prefixes = (
+        "STUDENT",
+        "TEACHER",
+        "HEADTEACHER",
+        "HEAD TEACHER",
+        "UNIVERSITY",
+        "GOVSCHOOL",
+        "GOV SCHOOL",
+        "PRIVATESCHOOL",
+        "PRIVATE SCHOOL",
+    )
+    if upper_text == "SCHOOL" or any(
+        upper_text == p or upper_text.startswith(p + " ") for p in edu_prefixes
+    ):
+        matched_tag = "SCHOOL"
+        for p in sorted(edu_prefixes, key=len, reverse=True):
+            if upper_text == p or upper_text.startswith(p + " "):
+                matched_tag = p.replace(" ", "_")
+                break
+
+        if not payload:
+            send_whatsapp_message(
+                sender_phone,
+                f"*Vault 9 Education Track ({matched_tag})*\n"
+                "Covers: Students, Teachers, School Head Teachers, Universities, "
+                "Government Secondary Schools (all levels), and Private Schools (all grades).\n\n"
+                "Send details in one message:\n"
+                f"`{matched_tag} [Institution/Grade/Level] | [Goal or Bottleneck]`\n"
+                "Example: `GOVSCHOOL Chilenje Sec | Form 10 pass rate & lab attendance`",
+            )
+            return True
+
+        inst_part, goal_part = (
+            [x.strip() for x in payload.split("|", 1)]
+            if "|" in payload
+            else (matched_tag, payload)
+        )
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code=f"EDU_{matched_tag}",
+            title=inst_part,
+            details=goal_part,
+            department=matched_tag,
+        )
+        if user:
+            user.department = f"Education ({matched_tag})"[:120]
+            user.primary_kpi = goal_part[:240]
+            user.last_checkin_note = f"[{matched_tag} - {inst_part}] {goal_part}"[:500]
+            user.last_checkin_at = _utc_now_naive()
+            db.session.commit()
+
+        send_whatsapp_message(
+            sender_phone,
+            f"*Education Log #{rec.id} Recorded ({matched_tag})*\n"
+            f"• Context: *{inst_part}*\n"
+            f"• Target / Bottleneck: {goal_part}\n\n"
+            "Execution Audit: State one measurable 7-day target and the exact daily block you will protect to hit it.",
+        )
+        return True
+
+    if upper_text == "MINISTRYAUDIT" or upper_text.startswith("MINISTRYAUDIT "):
+        if not payload or payload.upper() in ("DEPTS", "DEPARTMENTS", "LIST"):
+            dept_lines = "\n".join(f"• *{k}*: {v}" for k, v in MINISTRY_DEPARTMENTS.items())
+            send_whatsapp_message(
+                sender_phone,
+                "*Government Ministry Audit — Specific Departments*\n"
+                "Format: `MINISTRYAUDIT <DEPT> | <Audit Focus / Finding / Voucher or Deliverable>`\n\n"
+                f"{dept_lines}",
+            )
+            return True
+
+        dept_code = "GENERAL"
+        audit_body = payload
+        if "|" in payload:
+            left, right = [x.strip() for x in payload.split("|", 1)]
+            candidate = re.sub(r"[^A-Z0-9_]", "", left.upper().replace(" ", "_"))
+            if candidate in MINISTRY_DEPARTMENTS:
+                dept_code = candidate
+                audit_body = right or left
+            else:
+                dept_code = candidate or "CUSTOM_MINISTRY"
+                audit_body = f"{left} — {right}" if right else left
+        else:
+            first_tok = re.sub(r"[^A-Z0-9_]", "", payload.split()[0].upper())
+            if first_tok in MINISTRY_DEPARTMENTS:
+                dept_code = first_tok
+                audit_body = payload[len(payload.split()[0]):].strip() or payload
+
+        dept_desc = MINISTRY_DEPARTMENTS.get(dept_code, f"Ministry Department: {dept_code}")
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code="MINISTRY_AUDIT",
+            title=f"{dept_code}: {audit_body[:140]}",
+            details=f"{dept_desc} | Detail: {audit_body}",
+            department=dept_code,
+        )
+        send_whatsapp_message(
+            sender_phone,
+            f"*Ministry Audit Entry #{rec.id} Logged*\n"
+            f"• Department: *{dept_code}* ({dept_desc.split('—')[0].strip()})\n"
+            f"• Scope / Finding: {audit_body}\n\n"
+            "Audit Stress-Test: What documentary evidence, budget line, or procurement/delivery milestone proves compliance or exposes variance?",
+        )
+        return True
+
+    if upper_text.startswith("ONBOARD MP") or upper_text.startswith("MP ONBOARD"):
+        mp_payload = re.sub(r"^(?:ONBOARD\s+MP|MP\s+ONBOARD)\s*", "", text_clean, flags=re.IGNORECASE).strip()
+        if not mp_payload:
+            send_whatsapp_message(
+                sender_phone,
+                "*Vault 9 MP Onboarding*\n"
+                "Format: `ONBOARD MP <Full Name> | <Constituency> | <Party / Portfolio Committee> | <Phone (optional)>`\n"
+                "Example: `ONBOARD MP Mutinta Banda | Kabwata | Public Accounts Committee | +260970000000`",
+            )
+            return True
+
+        parts = [p.strip() for p in mp_payload.split("|")]
+        mp_name = parts[0] if len(parts) >= 1 and parts[0] else "Honourable MP"
+        constituency = parts[1] if len(parts) >= 2 and parts[1] else "Unspecified Constituency"
+        committee_or_party = parts[2] if len(parts) >= 3 and parts[2] else "National Assembly"
+        mp_phone_raw = parts[3] if len(parts) >= 4 else ""
+        target_phone = normalize_phone(mp_phone_raw) or normalize_phone(sender_phone)
+
+        mp_state = UserState.query.filter_by(phone_number=target_phone).first()
+        if not mp_state:
+            mp_state = UserState(phone_number=target_phone)
+            db.session.add(mp_state)
+
+        mp_state.account_type = "parliament_mp"
+        mp_state.is_licensed = True
+        mp_state.full_name = mp_name[:120]
+        mp_state.department = f"Parliament — {constituency}"[:120]
+        mp_state.role_title = f"MP ({committee_or_party})"[:120]
+        mp_state.onboarding_step = "ACTIVE"
+        mp_state.current_stage = "AWAKENING"
+        db.session.commit()
+
+        rec = _log_sector_record(
+            target_phone,
+            sector_code="PARLIAMENT_MP_ONBOARD",
+            title=f"MP Onboarded: {mp_name} ({constituency})",
+            details=f"Committee/Party: {committee_or_party} | Phone: {target_phone}",
+            department=f"MP — {constituency}",
+        )
+        send_whatsapp_message(
+            sender_phone,
+            f"*MP Onboarded onto Vault 9 (Log #{rec.id})*\n"
+            f"• MP: *{mp_name}*\n"
+            f"• Constituency: *{constituency}*\n"
+            f"• Affiliation / Committee: *{committee_or_party}*\n"
+            f"• Account Phone: `{target_phone}`\n\n"
+            "MP is now active on Vault 9 and can use `PARLIAMENT <bill/motion/constituency analysis>` or daily execution check-ins.",
+        )
+        return True
+
+    if upper_text == "PARLIAMENT" or upper_text.startswith("PARLIAMENT "):
+        if not payload:
+            send_whatsapp_message(
+                sender_phone,
+                "*Vault 9 Parliament Analysis & Oversight*\n"
+                "• Analyze a bill, motion, committee inquiry, or constituency delivery:\n"
+                "  `PARLIAMENT <Topic / Bill / Constituency Issue>`\n"
+                "• Onboard an MP:\n"
+                "  `ONBOARD MP <Name> | <Constituency> | <Committee/Party>`",
+            )
+            return True
+
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code="PARLIAMENT_ANALYSIS",
+            title=payload[:180],
+            details=payload,
+            department="PARLIAMENT",
+        )
+        send_whatsapp_message(
+            sender_phone,
+            f"*Parliamentary Brief Logged (#{rec.id})*\n"
+            f"• Subject: *{payload}*\n\n"
+            "Analytical Stress-Test:\n"
+            "1. *Fiscal & Statutory Impact*: Where does funding come from and which law/standing order is affected?\n"
+            "2. *Constituency & Service Reality*: How does this change outcomes on the ground vs. political rhetoric?\n"
+            "3. *Accountability Metric*: What measurable milestone or committee question will be tracked in 30 days?",
+        )
+        return True
+
+    if upper_text == "SME" or upper_text.startswith("SME ") or upper_text == "ENTREPRENEUR" or upper_text.startswith("ENTREPRENEUR "):
+        mode_label = "SME" if upper_text == "SME" or upper_text.startswith("SME ") else "ENTREPRENEURSHIP"
+        if not payload:
+            send_whatsapp_message(
+                sender_phone,
+                f"*Vault 9 {mode_label} Execution Track*\n"
+                "Send your business reality in one message:\n"
+                "`SME [Business Name/Sector] | [Cashflow, Sales, or Margin Bottleneck]`\n"
+                "Example: `SME Lusaka Cold Chain | Working capital tied in 45-day invoices`",
+            )
+            return True
+
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code=mode_label,
+            title=payload[:180],
+            details=payload,
+            department=mode_label,
+        )
+        if user:
+            user.department = mode_label[:120]
+            user.primary_kpi = payload[:240]
+            db.session.commit()
+
+        send_whatsapp_message(
+            sender_phone,
+            f"*{mode_label} Audit Logged (#{rec.id})*\n"
+            f"• Focus: {payload}\n\n"
+            "Commercial Stress-Test: What is the exact weekly cash/revenue target, what is the #1 customer/cost bottleneck, and what action happens today?",
+        )
+        return True
+
+    if upper_text in ("LAW", "LAWFIRM") or upper_text.startswith(("LAW ", "LAWFIRM ")):
+        if not payload:
+            send_whatsapp_message(
+                sender_phone,
+                "*Vault 9 Law Firm Practice & Compliance Track*\n"
+                "Send: `LAW [Practice Area / Matter] | [Turnaround, Filing, or Risk Bottleneck]`\n"
+                "Example: `LAW Commercial & Corporate | PACRA/ZRA compliance & client turnaround`",
+            )
+            return True
+
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code="LAW_FIRM",
+            title=payload[:180],
+            details=payload,
+            department="LAW_FIRM",
+        )
+        send_whatsapp_message(
+            sender_phone,
+            f"*Law Firm Matter Logged (#{rec.id})*\n"
+            f"• Scope: {payload}\n\n"
+            "Execution Check: Identify the critical statutory/court/client deadline, evidence or drafting dependency, and next deliverable owner.",
+        )
+        return True
+
+    if upper_text in ("MALL", "SHOPPINGMALL") or upper_text.startswith(("MALL ", "SHOPPINGMALL ")):
+        if not payload:
+            send_whatsapp_message(
+                sender_phone,
+                "*Vault 9 Shopping Mall & Retail Operations Track*\n"
+                "Send: `MALL [Mall/Unit] | [Occupancy, Footfall, Tenant Sales, or Security/Ops Issue]`\n"
+                "Example: `MALL East Park / Tenant Ops | Weekend footfall & POS conversion`",
+            )
+            return True
+
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code="SHOPPING_MALL",
+            title=payload[:180],
+            details=payload,
+            department="SHOPPING_MALL",
+        )
+        send_whatsapp_message(
+            sender_phone,
+            f"*Shopping Mall Log (#{rec.id})*\n"
+            f"• Focus: {payload}\n\n"
+            "Operations Check: What is the measurable footfall, occupancy, or revenue metric this week, and what single friction point is slowing it down?",
+        )
+        return True
+
+    if upper_text == "CITIZEN" or upper_text.startswith("CITIZEN "):
+        if not payload:
+            send_whatsapp_message(
+                sender_phone,
+                "*Vault 9 — For Every Zambian (All Backgrounds & Education Levels)*\n"
+                "No big English or complicated forms needed. Tell us what you are facing today in English, Nyanja, or Bemba:\n"
+                "`CITIZEN [Your daily problem, work, business, or family goal]`\n"
+                "Example: `CITIZEN Ndifuna kuyamba kugulitsa zipatso pamsika koma ndalama zochepa`",
+            )
+            return True
+
+        rec = _log_sector_record(
+            sender_phone,
+            sector_code="CITIZEN_ZAMBIA",
+            title=payload[:180],
+            details=payload,
+            department="CITIZEN_INCLUSIVE",
+        )
+        send_whatsapp_message(
+            sender_phone,
+            f"*Vault 9 Citizen Check-In (#{rec.id})*\n"
+            f"We heard you: *{payload}*\n\n"
+            "Simple 3-Step Action:\n"
+            "1. Pick *one* small thing you can do today with what you already have.\n"
+            "2. Protect your money/time—avoid borrowing or spending on things that do not bring value back.\n"
+            "3. Reply tonight with what you actually did today.",
+        )
+        return True
+
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Corporate HR, Onboarding & Stage Gate Logic
+# ---------------------------------------------------------------------------
 
 def handle_hr_whatsapp_commands(text: str) -> str | None:
     clean = (text or "").strip()
@@ -528,6 +932,10 @@ def evaluate_stage_gates(state: UserState, message_text: str) -> None:
     db.session.commit()
 
 
+# ---------------------------------------------------------------------------
+# Public Routes, Legal Pages & Admin APIs
+# ---------------------------------------------------------------------------
+
 @app.route("/", methods=["GET"])
 def home():
     return jsonify({
@@ -536,7 +944,16 @@ def home():
         "brains": "OpenAI GPT-4o-mini (Primary + Vision) -> Claude 3.5 Sonnet -> Gemini 3.8 Flash",
         "persistence": "Active",
         "stages": ["AWAKENING", "REGENERATION", "MASTERY"],
-        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, WhatsApp HR Admin Commands & Multimodal Enabled)"
+        "sectors": [
+            "STUDENTS_TEACHERS_HEADTEACHERS_UNIVERSITIES",
+            "GOV_SECONDARY_AND_PRIVATE_SCHOOLS",
+            "GOVERNMENT_MINISTRY_AUDITING",
+            "SMES_AND_ENTREPRENEURSHIP",
+            "ORDINARY_ZAMBIANS_INCLUSIVE",
+            "PARLIAMENT_AND_MP_ONBOARDING",
+            "LAW_FIRMS_AND_SHOPPING_MALLS",
+        ],
+        "telemetry": "Advanced (3-Stage Gates, Momentum-Tiered, Confidence Protocol, WhatsApp HR Admin Commands, Sector Hub & Multimodal Enabled)"
     }), 200
 
 
@@ -816,19 +1233,144 @@ def company_telemetry(invite_code):
     })
 
 
-@app.route("/webhook", methods=["GET"])
-def verify():
-    mode = request.args.get("hub.mode")
-    token = request.args.get("hub.verify_token")
-    challenge = request.args.get("hub.challenge")
+@app.post("/admin/companies/<invite_code>/escalations/<int:escalation_id>/resolve")
+@require_admin
+def admin_resolve_escalation(invite_code, escalation_id):
+    company = Company.query.filter_by(invite_code=invite_code.upper()).first()
+    if not company:
+        return jsonify({"error": "Company not found"}), 404
 
-    if mode and token:
-        if mode == "subscribe" and token == VERIFY_TOKEN:
-            return challenge, 200
-        else:
-            return "Verification token mismatch", 403
-    return "Invalid verification request", 400
+    esc = CorporateEscalation.query.filter_by(id=escalation_id, company_id=company.id).first()
+    if not esc:
+        return jsonify({"error": "Escalation not found"}), 404
 
+    data = request.get_json(force=True) or {}
+    note = (data.get("resolution_note") or "").strip()
+    if not note:
+        return jsonify({"error": "resolution_note is required"}), 400
+
+    esc.status = "RESOLVED"
+    esc.resolution_note = note
+    esc.resolved_by = (data.get("resolved_by") or "HR Admin").strip()
+    esc.resolved_at = _utc_now_naive()
+    db.session.commit()
+
+    if esc.reporter_phone:
+        send_whatsapp_message(
+            esc.reporter_phone,
+            f"*Blocker #{esc.id} Resolved ({company.name})*\n"
+            f"• Issue: {esc.summary}\n"
+            f"• Resolution: {note}"
+        )
+
+    return jsonify({"status": "RESOLVED", "id": esc.id, "resolution_note": esc.resolution_note}), 200
+
+
+@app.get("/admin/companies/<invite_code>/handovers")
+@require_admin
+def list_offboarding_handovers(invite_code):
+    company = Company.query.filter_by(invite_code=invite_code.upper()).first()
+    if not company:
+        return jsonify({"error": "Company not found"}), 404
+
+    items = (
+        OffboardingHandover.query.filter_by(company_id=company.id)
+        .order_by(OffboardingHandover.id.desc())
+        .limit(50)
+        .all()
+    )
+    return jsonify({
+        "company": company.name,
+        "count": len(items),
+        "handovers": [
+            {
+                "id": h.id,
+                "employee_name": h.employee_name,
+                "employee_phone": h.employee_phone,
+                "department": h.department,
+                "role_title": h.role_title,
+                "successor_name": h.successor_name,
+                "handover_summary": h.handover_summary,
+                "seat_released": h.seat_released,
+            }
+            for h in items
+        ],
+    }), 200
+
+
+@app.get("/admin/sectors/submissions")
+@require_admin
+def list_sector_submissions():
+    sector = (request.args.get("sector") or "").strip().upper()
+    query = AuditSubmission.query
+    if sector:
+        query = query.filter_by(sector=sector)
+    items = query.order_by(AuditSubmission.id.desc()).limit(50).all()
+    return jsonify({
+        "count": len(items),
+        "submissions": [
+            {
+                "id": it.id,
+                "submitter_phone": it.submitter_phone,
+                "sector": it.sector,
+                "department": it.department,
+                "title": it.title,
+                "details": it.details,
+                "status": it.status,
+            }
+            for it in items
+        ],
+    })
+
+
+@app.post("/admin/companies/logo")
+def admin_set_company_logo():
+    admin_key = (request.headers.get("X-Admin-Key") or "").strip()
+    expected_key = (os.getenv("VAULT9_ADMIN_KEY") or ADMIN_API_KEY or "vault9_master_admin_2026").strip()
+    if admin_key != expected_key:
+        return {"error": "Unauthorized"}, 401
+    data = request.get_json(silent=True) or {}
+    code = (data.get("invite_code") or "").strip().upper()
+    company = Company.query.filter_by(invite_code=code).first()
+    if not company:
+        return {"error": f"Company code '{code}' not found"}, 404
+    if "logo_url" in data:
+        if "name" in data and str(data.get("name") or "").strip():
+            company.name = str(data.get("name")).strip()
+        company.logo_url = (data.get("logo_url") or "").strip() or None
+    if "brand_color" in data and data.get("brand_color"):
+        company.brand_color = str(data.get("brand_color")).strip()
+    db.session.commit()
+    return {
+        "status": "ok",
+        "invite_code": company.invite_code,
+        "logo_url": company.logo_url,
+        "brand_color": company.brand_color,
+    }
+
+
+@app.route("/assets/<filename>")
+def serve_brand_asset(filename):
+    safe_name = os.path.basename(filename)
+    asset_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    return send_from_directory(asset_dir, safe_name, mimetype="image/png")
+
+
+@app.route("/brand-logo")
+def serve_trade_kings_logo():
+    logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade_kings_logo.png")
+    return send_from_directory(os.path.dirname(logo_path), os.path.basename(logo_path), mimetype="image/png")
+
+
+@app.route("/cards/<filename>")
+def serve_dashboard_card(filename):
+    safe_name = os.path.basename(filename)
+    return send_from_directory(CARD_DIR, safe_name, mimetype="image/png")
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp Webhook & Media Helpers
+# ---------------------------------------------------------------------------
 
 def _v9_ai_helper(prompt_txt):
     if openai_client:
@@ -839,6 +1381,19 @@ def _v9_ai_helper(prompt_txt):
         )
         return (resp.choices[0].message.content or "").strip()
     return None
+
+
+@app.route("/webhook", methods=["GET"])
+def verify():
+    mode = request.args.get("hub.mode")
+    token = request.args.get("hub.verify_token")
+    challenge = request.args.get("hub.challenge")
+
+    if mode and token:
+        if mode == "subscribe" and token == VERIFY_TOKEN:
+            return challenge, 200
+        return "Verification token mismatch", 403
+    return "Invalid verification request", 400
 
 
 @app.route("/webhook", methods=["POST"])
@@ -855,7 +1410,6 @@ def webhook():
                 value = change.get("value", {})
                 messages = value.get("messages", [])
                 if not messages:
-                    # Status callback (sent, delivered, read) or non-message event
                     continue
 
                 message = messages[0] if isinstance(messages[0], dict) else {}
@@ -897,7 +1451,7 @@ def webhook():
                 _wl = SeatWhitelist.query.filter_by(phone_number=_norm_p).order_by(SeatWhitelist.id.desc()).first()
                 _us = UserState.query.filter_by(phone_number=_norm_p).first()
                 _co_id = (_us.company_id if _us and _us.company_id else None) or (_wl.company_id if _wl else None)
-                _co = Company.query.get(_co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
+                _co = db.session.get(Company, _co_id) if _co_id else Company.query.filter_by(invite_code="TK-TEST").first()
 
                 # 1. Vault 9 FSM first (START, MENU, TOP3, SCORE, etc.)
                 try:
@@ -922,20 +1476,27 @@ def webhook():
                     db.session.rollback()
                     print(f"Vault9 FSM error: {_v9_err}\n{traceback.format_exc()}")
 
-                # 2. Dual-mode / Ward / Blocker / Check-in commands
                 upper_cmd = message_text.strip().upper()
+
+                # 2. Zambian Sectors, Education, Ministry Audits, Parliament/MPs, SMEs, Law, Malls & Citizens
+                if handle_sector_and_parliament_commands(
+                    sender_phone, message_text, upper_cmd, user=_us, company=_co, whitelist_entry=_wl
+                ):
+                    return jsonify({"status": "EVENT_RECEIVED"}), 200
+
+                # 3. Dual-mode / Ward / Blocker / Check-in commands
                 if handle_dual_mode_commands(sender_phone, message_text, upper_cmd, _us, _co, _wl):
                     return jsonify({"status": "ok"}), 200
 
-                # 3. Billing / Upgrade commands
+                # 4. Billing / Upgrade commands
                 if handle_whatsapp_upgrade_command(sender_phone, upper_cmd, _us, _co, _base_public_url()):
                     return jsonify({"status": "ok"}), 200
 
-                # 4. Corporate UI / Escalation / HR commands
+                # 5. Corporate UI / Escalation / Resolution / Offboarding / HR commands
                 if handle_corporate_ui_commands(sender_phone, message_text, user=_us, company=_co, whitelist_entry=_wl):
                     return jsonify({"status": "EVENT_RECEIVED"}), 200
 
-                # 5. Fallback to AI Coach pipeline
+                # 6. Fallback to AI Coach pipeline
                 process_incoming_message(
                     sender_phone,
                     message_text,
@@ -1045,19 +1606,19 @@ def analyze_user_telemetry(sender_phone, message_text, image_data_url=None):
         data = json.loads(response.choices[0].message.content)
 
         current_score = float(state.momentum_score or 50.0)
-        shift = float(data.get('momentum_shift', 0) or 0)
+        shift = float(data.get("momentum_shift", 0) or 0)
         state.momentum_score = max(0.0, min(100.0, current_score + shift))
 
-        raw_conf = data.get('confidence_index', state.confidence_index if state.confidence_index is not None else 50.0)
+        raw_conf = data.get("confidence_index", state.confidence_index if state.confidence_index is not None else 50.0)
         conf_val = max(0.0, min(100.0, float(raw_conf or 50.0)))
         state.confidence_index = round((float(state.confidence_index or 50.0) * 0.6) + (conf_val * 0.4), 1)
 
-        state.cognitive_load = data.get('cognitive_load', 'balanced')
-        state.emotional_valence = data.get('emotional_valence', 'neutral')
-        if data.get('core_friction'):
-            state.core_friction = data.get('core_friction')
-        if data.get('compromised_capital'):
-            state.compromised_capital = data.get('compromised_capital')
+        state.cognitive_load = data.get("cognitive_load", "balanced")
+        state.emotional_valence = data.get("emotional_valence", "neutral")
+        if data.get("core_friction"):
+            state.core_friction = data.get("core_friction")
+        if data.get("compromised_capital"):
+            state.compromised_capital = data.get("compromised_capital")
 
         db.session.commit()
         return state
@@ -1101,8 +1662,8 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
                     f"Your seat is reserved—send your Full Name, Department, and Role in one line "
                     f"(e.g., Chanda Mwila - Commercial - Regional Sales Manager), or reply CANCEL to exit."
                 )
-            db.session.add(ConversationHistory(sender_phone=clean_phone, role='user', message=message_text))
-            db.session.add(ConversationHistory(sender_phone=clean_phone, role='assistant', message=reply_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role="user", message=message_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role="assistant", message=reply_text))
             db.session.commit()
             send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
             return
@@ -1110,8 +1671,8 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
         join_reply = handle_join_code(user_state, message_text)
         if join_reply:
             reply_text = join_reply
-            db.session.add(ConversationHistory(sender_phone=clean_phone, role='user', message=message_text))
-            db.session.add(ConversationHistory(sender_phone=clean_phone, role='assistant', message=reply_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role="user", message=message_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role="assistant", message=reply_text))
             db.session.commit()
             send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
             return
@@ -1119,8 +1680,8 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
         onboarding_reply = handle_corporate_onboarding(user_state, message_text)
         if onboarding_reply:
             reply_text = onboarding_reply
-            db.session.add(ConversationHistory(sender_phone=clean_phone, role='user', message=message_text))
-            db.session.add(ConversationHistory(sender_phone=clean_phone, role='assistant', message=reply_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role="user", message=message_text))
+            db.session.add(ConversationHistory(sender_phone=clean_phone, role="assistant", message=reply_text))
             db.session.commit()
             send_whatsapp_multimodal_response(sender_phone, reply_text, preference=user_pref)
             return
@@ -1166,8 +1727,12 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
                 f"{persona_tier_instruction}"
             )
 
-        recent_chats = ConversationHistory.query.filter_by(sender_phone=clean_phone)\
-            .order_by(ConversationHistory.id.desc()).limit(5).all()
+        recent_chats = (
+            ConversationHistory.query.filter_by(sender_phone=clean_phone)
+            .order_by(ConversationHistory.id.desc())
+            .limit(5)
+            .all()
+        )
         recent_chats.reverse()
 
         full_system_instruction = BASE_SYSTEM_INSTRUCTION + state_context
@@ -1247,10 +1812,8 @@ def process_incoming_message(sender_phone, message_text, incoming_type="text", i
         if not reply_text:
             reply_text = "🧠 *Vault 9 Error*: All upstream AI services are currently unavailable."
 
-        user_msg = ConversationHistory(sender_phone=clean_phone, role='user', message=message_text)
-        assistant_msg = ConversationHistory(sender_phone=clean_phone, role='assistant', message=reply_text)
-        db.session.add(user_msg)
-        db.session.add(assistant_msg)
+        db.session.add(ConversationHistory(sender_phone=clean_phone, role="user", message=message_text))
+        db.session.add(ConversationHistory(sender_phone=clean_phone, role="assistant", message=reply_text))
         db.session.commit()
 
     except Exception as e:
@@ -1345,10 +1908,9 @@ def send_whatsapp_multimodal_response(recipient_phone, text_message, preference=
         send_whatsapp_message(recipient_phone, text_message)
 
 
-def _base_public_url() -> str:
-    explicit = (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "https://vault9.org").strip()
-    return explicit.rstrip("/")
-
+# ---------------------------------------------------------------------------
+# Corporate UI, Billing & Dual-Mode Command Handlers
+# ---------------------------------------------------------------------------
 
 def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=None, company=None, whitelist_entry=None) -> bool:
     norm_phone = normalize_phone(sender_phone)
@@ -1391,6 +1953,109 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
                 f"[{company.name} — Blocker #{esc.id}]\n"
                 f"From: {esc.reporter_name} ({esc.department} / {esc.role_title})\n"
                 f"Issue: {esc.summary}"
+            )
+        return True
+
+    if upper_text.startswith("RESOLVE "):
+        body = text_clean[8:].strip()
+        if "|" not in body:
+            send_whatsapp_message(
+                sender_phone,
+                "Format: `RESOLVE <Blocker ID> | <Action taken to resolve>`\n"
+                "Example: `RESOLVE 4 | Restocked Lusaka warehouse and assigned backup driver`"
+            )
+            return True
+
+        id_part, note_part = [p.strip() for p in body.split("|", 1)]
+        if not id_part.isdigit() or not note_part:
+            send_whatsapp_message(sender_phone, "Provide a valid numeric Blocker ID and resolution summary.")
+            return True
+
+        esc = db.session.get(CorporateEscalation, int(id_part))
+        if not esc or (company and esc.company_id != company.id):
+            send_whatsapp_message(sender_phone, f"Blocker #{id_part} not found for your organization.")
+            return True
+
+        esc.status = "RESOLVED"
+        esc.resolution_note = note_part
+        esc.resolved_by = (
+            getattr(whitelist_entry, "full_name", None)
+            or getattr(user, "full_name", None)
+            or norm_phone
+        )
+        esc.resolved_at = _utc_now_naive()
+        db.session.commit()
+
+        target_co = db.session.get(Company, esc.company_id)
+        co_name = target_co.name if target_co else "Enterprise"
+        send_whatsapp_message(
+            sender_phone,
+            f"Blocker #{esc.id} marked *RESOLVED* for {co_name}.\n"
+            f"• Issue: {esc.summary}\n"
+            f"• Resolution: {note_part}"
+        )
+        if esc.reporter_phone and esc.reporter_phone != norm_phone:
+            send_whatsapp_message(
+                esc.reporter_phone,
+                f"*Blocker #{esc.id} Resolved ({co_name})*\n"
+                f"• Original Issue: {esc.summary}\n"
+                f"• Resolution: {note_part}\n"
+                "Confirm execution is moving forward on your next check-in."
+            )
+        return True
+
+    if upper_text == "OFFBOARD" or upper_text.startswith("OFFBOARD "):
+        if not company or not user:
+            send_whatsapp_message(sender_phone, "No active corporate seat is linked to your number.")
+            return True
+
+        payload_ob = text_clean[8:].strip() if len(text_clean) > 8 else ""
+        if not payload_ob:
+            send_whatsapp_message(
+                sender_phone,
+                f"*Vault 9 Teams — Offboarding & Knowledge Handover ({company.name})*\n"
+                "Capture key SOPs, open tasks, and successor details before releasing your seat:\n"
+                "`OFFBOARD <Successor Name or 'Unassigned'> | <Key Handover Notes & Open Tasks>`\n"
+                "Example: `OFFBOARD Mutale Mwansa | Client billing tracker in Drive; 3 invoices due Friday`"
+            )
+            return True
+
+        if "|" in payload_ob:
+            successor, notes = [p.strip() for p in payload_ob.split("|", 1)]
+        else:
+            successor, notes = "Unassigned", payload_ob
+
+        handover = OffboardingHandover(
+            company_id=company.id,
+            employee_phone=norm_phone,
+            employee_name=user.full_name or "Team Member",
+            department=user.department or "General",
+            role_title=user.role_title or "Staff",
+            successor_name=successor[:160],
+            handover_summary=notes,
+            seat_released=True,
+        )
+        db.session.add(handover)
+        db.session.commit()
+
+        release_msg = release_corporate_seat(user)
+        send_whatsapp_message(
+            sender_phone,
+            f"*Offboarding Handover #{handover.id} Logged*\n"
+            f"• Organization: *{company.name}*\n"
+            f"• Successor: *{successor}*\n"
+            f"• Handover Summary: {notes}\n\n"
+            f"{release_msg}"
+        )
+        admin_phone = normalize_phone(os.getenv("HR_ALERT_PHONE") or os.getenv("ADMIN_WHATSAPP_PHONE") or "")
+        if admin_phone and admin_phone != norm_phone:
+            send_whatsapp_message(
+                admin_phone,
+                f"[{company.name} — Offboarding Handover #{handover.id}]\n"
+                f"• Departing: {handover.employee_name} ({handover.department} / {handover.role_title})\n"
+                f"• Successor: {successor}\n"
+                f"• Notes: {notes}\n"
+                "• Seat is now open for reassignment."
             )
         return True
 
@@ -1502,51 +2167,6 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
         return True
 
     return False
-
-
-@app.route("/admin/companies/logo", methods=["POST"])
-def admin_set_company_logo():
-    admin_key = (request.headers.get("X-Admin-Key") or "").strip()
-    expected_key = (os.getenv("VAULT9_ADMIN_KEY") or ADMIN_API_KEY or "vault9_master_admin_2026").strip()
-    if admin_key != expected_key:
-        return {"error": "Unauthorized"}, 401
-    data = request.get_json(silent=True) or {}
-    code = (data.get("invite_code") or "").strip().upper()
-    company = Company.query.filter_by(invite_code=code).first()
-    if not company:
-        return {"error": f"Company code '{code}' not found"}, 404
-    if "logo_url" in data:
-        if "name" in data and str(data.get("name") or "").strip():
-            company.name = str(data.get("name")).strip()
-        company.logo_url = (data.get("logo_url") or "").strip() or None
-    if "brand_color" in data and data.get("brand_color"):
-        company.brand_color = str(data.get("brand_color")).strip()
-    db.session.commit()
-    return {
-        "status": "ok",
-        "invite_code": company.invite_code,
-        "logo_url": company.logo_url,
-        "brand_color": company.brand_color,
-    }
-
-
-@app.route("/assets/<filename>")
-def serve_brand_asset(filename):
-    safe_name = os.path.basename(filename)
-    asset_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
-    return send_from_directory(asset_dir, safe_name, mimetype="image/png")
-
-
-@app.route("/brand-logo")
-def serve_trade_kings_logo():
-    logo_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "trade_kings_logo.png")
-    return send_from_directory(os.path.dirname(logo_path), os.path.basename(logo_path), mimetype="image/png")
-
-
-@app.route("/cards/<filename>")
-def serve_dashboard_card(filename):
-    safe_name = os.path.basename(filename)
-    return send_from_directory(CARD_DIR, safe_name, mimetype="image/png")
 
 
 def handle_whatsapp_upgrade_command(sender_phone: str, upper_text: str, user=None, company=None, base_url: str = "") -> bool:
@@ -1713,18 +2333,18 @@ def flutterwave_payment_webhook():
 
     tx.status = "PAID"
     tx.flw_tx_id = str(flw_id)
-    tx.paid_at = datetime.utcnow()
+    tx.paid_at = _utc_now_naive()
     tx.raw_payload = json.dumps(verified)[:4000]
 
     unlock_note = ""
     if tx.plan_code == "enterprise_seats" and tx.company_id:
-        comp = Company.query.get(tx.company_id)
+        comp = db.session.get(Company, tx.company_id)
         if comp:
             comp.max_seats = (comp.max_seats or 0) + (tx.seat_qty or 1)
             comp.is_active = True
             unlock_note = f"{comp.name} capacity upgraded by +{tx.seat_qty} seats (Total: {comp.max_seats} seats)."
     elif tx.user_id:
-        usr = Farmer.query.get(tx.user_id)
+        usr = db.session.get(Farmer, tx.user_id)
         if usr:
             if hasattr(usr, "is_licensed"):
                 usr.is_licensed = True
@@ -1790,7 +2410,7 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
         if user and hasattr(user, "last_checkin_note"):
             user.last_checkin_note = f"[{ward_name}] {details}"[:500]
         if user and hasattr(user, "last_checkin_at"):
-            user.last_checkin_at = datetime.utcnow()
+            user.last_checkin_at = _utc_now_naive()
         db.session.commit()
         send_whatsapp_message(
             sender_phone,
@@ -1835,7 +2455,7 @@ def handle_dual_mode_commands(sender_phone: str, raw_text: str, upper_text: str,
         if user and hasattr(user, "last_checkin_note"):
             user.last_checkin_note = note[:500]
         if user and hasattr(user, "last_checkin_at"):
-            user.last_checkin_at = datetime.utcnow()
+            user.last_checkin_at = _utc_now_naive()
         db.session.commit()
         send_whatsapp_message(sender_phone, f'Personal check-in saved:\n"{note}"')
         return True
