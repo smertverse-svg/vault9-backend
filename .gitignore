@@ -4,3 +4,5 @@ __pycache__/
 instance/*.db
 instance/*.db-journal
 instance/*.bak
+
+.env
