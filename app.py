@@ -1956,7 +1956,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
             )
         return True
 
-    if upper_text.startswith("RESOLVE "):
+    if upper_text == "RESOLVE" or upper_text.startswith("RESOLVE "):
         body = text_clean[8:].strip()
         if "|" not in body:
             send_whatsapp_message(
