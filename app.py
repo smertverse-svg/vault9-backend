@@ -1917,7 +1917,7 @@ def handle_corporate_ui_commands(sender_phone: str, incoming_text: str, user=Non
     text_clean = (incoming_text or "").strip()
     upper_text = text_clean.upper()
 
-    if upper_text == "BTN_ESCALATE" or upper_text.startswith("ESCALATE "):
+    if upper_text in ("ESCALATE", "BTN_ESCALATE") or upper_text.startswith("ESCALATE "):
         if not company:
             send_whatsapp_message(sender_phone, "No active corporate seat linked to your number yet.")
             return True
