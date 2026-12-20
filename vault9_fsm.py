@@ -136,7 +136,9 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
                 setattr(farmer, "trial_end", datetime.utcnow() + timedelta(days=14))
             _clear_flow(farmer)
             db.session.commit()
-            return f"Vision saved for *{getattr(farmer, "district", None)}*: _{getattr(farmer, "vision", None)}_. Send *TOP3* to start today."
+            district = getattr(farmer, 'district', None)
+            vision = getattr(farmer, 'vision', None)
+            return f"Vision saved for *{district}*: _{vision}_. Send *TOP3* to start today."
     if flow == "VISION":
         if step == "CONFIRM_REPLACE" and getattr(farmer, "vision", None):
             if upper_text in ("YES", "Y", "UPDATE", "REPLACE"):
