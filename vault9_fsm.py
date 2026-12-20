@@ -147,12 +147,14 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
                 return "Send your new *2027 Vision*:"
             _clear_flow(farmer)
             db.session.commit()
-            return f"Kept vision: _{getattr(farmer, "vision", None)}_"
+            _v9_vision_1 = getattr(farmer, 'vision', None)
+            return f"Kept vision: _{_v9_vision_1}_"
         setattr(farmer, "vision", raw_text.strip()[:1000])
         setattr(farmer, "goal_2027", getattr(farmer, "vision", None))
         _clear_flow(farmer)
         db.session.commit()
-        return f"Updated vision: _{getattr(farmer, "vision", None)}_"
+        _v9_vision_1 = getattr(farmer, 'vision', None)
+        return f"Updated vision: _{_v9_vision_1}_"
     if flow == "TOP3":
         log = get_or_create_daily_log(farmer)
         if step == "T1":
@@ -248,7 +250,8 @@ def _handle_active_step(farmer, raw_text, upper_text, ai_reply_fn=None):
         setattr(farmer, "language", m[upper_text.strip()])
         _clear_flow(farmer)
         db.session.commit()
-        return f"Language set to *{getattr(farmer, "language", None)}*."
+        _v9_language_1 = getattr(farmer, 'language', None)
+        return f"Language set to *{_v9_language_1}*."
     if flow == "GROW_REPORT":
         if step == "DISTRICT":
             setattr(farmer, "core_friction", f"GR_DIST:{raw_text.strip()[:120]}")
@@ -352,11 +355,13 @@ def handle_vault9_message(farmer, raw_text, ai_reply_fn=None):
             setattr(farmer, "vision", tail[:1000])
             setattr(farmer, "goal_2027", getattr(farmer, "vision", None))
             db.session.commit()
-            return f"Vision saved: _{getattr(farmer, "vision", None)}_"
+            _v9_vision_1 = getattr(farmer, 'vision', None)
+            return f"Vision saved: _{_v9_vision_1}_"
         if getattr(farmer, "vision", None):
             _set_flow(farmer, "VISION", "CONFIRM_REPLACE")
             db.session.commit()
-            return f"Current Vision: _{getattr(farmer, "vision", None)}_\nReply *YES* to update or *NO* to keep."
+            _v9_vision_1 = getattr(farmer, 'vision', None)
+            return f"Current Vision: _{_v9_vision_1}_\nReply *YES* to update or *NO* to keep."
         _set_flow(farmer, "VISION", "AWAIT_TEXT")
         db.session.commit()
         return "What is your *2027 Vision* in one clear sentence?"
