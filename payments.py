@@ -300,3 +300,8 @@ def verify_transaction(reference: str) -> dict:
     if resp.status_code >= 400 or not data.get("status"):
         raise RuntimeError(data.get("message") or f"Lenco status check failed ({resp.status_code})")
     return data.get("data") or {}
+def create_hosted_checkout(*args, **kwargs):
+    """Deprecated Flutterwave helper retained for import compatibility."""
+    raise RuntimeError(
+        "Hosted checkout is not supported with Lenco v2; use initiate_zambia_momo_push()."
+    )
