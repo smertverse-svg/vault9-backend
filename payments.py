@@ -305,3 +305,7 @@ def create_hosted_checkout(*args, **kwargs):
     raise RuntimeError(
         "Hosted checkout is not supported with Lenco v2; use initiate_zambia_momo_push()."
     )
+
+def get_flw_webhook_hash() -> str:
+    """Deprecated Flutterwave helper retained for import compatibility."""
+    return get_lenco_webhook_secret()
